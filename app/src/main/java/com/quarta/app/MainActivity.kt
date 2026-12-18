@@ -13,6 +13,12 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.content.Context
+import android.content.Intent
+import android.media.MediaPlayer
+import android.widget.MediaController
+import androidx.compose.foundation.clickable
+import com.quarta.app.data.ChatAttachment
+import com.quarta.app.data.CloudinaryImageUploader
 import android.content.ContextWrapper
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -969,6 +975,9 @@ private fun ChatRoomScreen(
     var editDraft by remember { mutableStateOf("") }
     var showRoomInfo by remember { mutableStateOf(false) }
     var showAttachmentPicker by remember { mutableStateOf(false) }
+    var attachmentSending by remember { mutableStateOf(false) }
+    var attachmentProgress by remember { mutableStateOf<String?>(null) }
+    val mediaUploader = remember(context) { CloudinaryImageUploader(context) }
     var channelJoined by rememberSaveable(roomChat.id, profile.uid) {
         mutableStateOf(roomChat.type != "channel" || roomChat.ownerUid == profile.uid || profile.uid in roomChat.memberUids || profile.uid in roomChat.participants)
     }
@@ -1166,7 +1175,29 @@ private fun ChatRoomScreen(
                                         )
                                         Spacer(Modifier.height(4.dp))
                                     }
-                                    Text(item.text, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
+                                    item.message.attachment?.let { attachment ->
+                                        MediaAttachmentMessage(
+                                            attachment = attachment,
+                                            onOpen = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW).apply {
+                                                            setDataAndType(
+                                                                Uri.parse(attachment.url),
+                                                                attachment.mimeType.ifBlank { "*/*" }
+                                                            )
+                                                        }
+                                                    )
+                                                }.onFailure {
+                                                    Toast.makeText(context, "Не удалось открыть вложение", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        )
+                                        if (item.text.isNotBlank()) Spacer(Modifier.height(7.dp))
+                                    }
+                                    if (item.text.isNotBlank()) {
+                                        Text(item.text, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
+                                    }
                                     if (item.message.reactions.isNotEmpty()) {
                                         Spacer(Modifier.height(6.dp))
                                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1318,12 +1349,29 @@ private fun ChatRoomScreen(
                             }
                         }
                     }
+                    if (attachmentSending) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(9.dp))
+                            Text(
+                                attachmentProgress ?: "Загружаем вложение…",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilledTonalIconButton(
                             onClick = {
                                 focusManager.clearFocus()
                                 showAttachmentPicker = true
                             },
+                            enabled = !attachmentSending,
                             modifier = Modifier.size(48.dp),
                             shape = RoundedCornerShape(17.dp)
                         ) {
@@ -1355,13 +1403,52 @@ private fun ChatRoomScreen(
     if (showAttachmentPicker) {
         MediaAttachmentPickerSheet(
             onDismiss = { showAttachmentPicker = false },
-            onSelected = { displayName ->
+            onSelected = { selectedMedia ->
                 showAttachmentPicker = false
-                Toast.makeText(
-                    context,
-                    "Выбрано: $displayName. Отправка вложений подключается отдельно.",
-                    Toast.LENGTH_LONG
-                ).show()
+                if (selectedMedia.isNotEmpty() && !attachmentSending) {
+                    attachmentSending = true
+                    scope.launch {
+                        try {
+                            selectedMedia.forEachIndexed { index, file ->
+                                attachmentProgress = if (selectedMedia.size > 1) {
+                                    "Загружаем ${index + 1} из ${selectedMedia.size}: ${file.displayName}"
+                                } else {
+                                    "Загружаем: ${file.displayName}"
+                                }
+                                runCatching {
+                                    val uploaded = mediaUploader.uploadAttachment(
+                                        uri = file.uri,
+                                        type = file.type,
+                                        fileName = file.displayName
+                                    )
+                                    repository.sendAttachment(
+                                        profile = profile,
+                                        chat = roomChat,
+                                        attachment = ChatAttachment(
+                                            type = file.type,
+                                            url = uploaded.secureUrl,
+                                            fileName = file.displayName,
+                                            mimeType = uploaded.mimeType,
+                                            sizeBytes = uploaded.bytes,
+                                            durationMs = uploaded.durationMs,
+                                            width = uploaded.width,
+                                            height = uploaded.height
+                                        )
+                                    )
+                                }.onFailure { failure ->
+                                    Toast.makeText(
+                                        context,
+                                        "Не удалось отправить ${file.displayName}: ${failure.message ?: "ошибка загрузки"}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        } finally {
+                            attachmentSending = false
+                            attachmentProgress = null
+                        }
+                    }
+                }
             }
         )
     }
@@ -1489,8 +1576,11 @@ private fun ChatRoomScreen(
 }
 
 
+
 private enum class MediaPickerTab(val title: String) {
-    Gallery("Галерея"), Music("Музыка"), Files("Файл")
+    Gallery("Галерея"),
+    Music("Музыка"),
+    Files("Файл")
 }
 
 private data class PickerMedia(
@@ -1498,8 +1588,9 @@ private data class PickerMedia(
     val displayName: String,
     val mimeType: String,
     val dateAdded: Long,
-    val durationMs: Long = 0L,
-    val isVideo: Boolean = false
+    val type: String,
+    val sizeBytes: Long = 0L,
+    val durationMs: Long = 0L
 )
 
 private fun hasGalleryReadPermission(context: Context): Boolean {
@@ -1531,41 +1622,52 @@ private suspend fun loadPickerMedia(context: Context, tab: MediaPickerTab): List
         val result = mutableListOf<PickerMedia>()
         val sources = when (tab) {
             MediaPickerTab.Gallery -> listOf(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true
+                Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "photo", false),
+                Triple(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", true)
             )
-            MediaPickerTab.Music -> listOf(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to false)
+            MediaPickerTab.Music -> listOf(Triple(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "music", true))
             MediaPickerTab.Files -> emptyList()
         }
-        sources.forEach { (collection, isVideo) ->
+        sources.forEach { (collection, type, hasDuration) ->
             runCatching {
-                val projection = if (tab == MediaPickerTab.Music) {
+                val projection = if (hasDuration) {
                     arrayOf(
-                        MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME,
-                        MediaStore.Audio.Media.MIME_TYPE, MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.MIME_TYPE,
+                        MediaStore.MediaColumns.DATE_ADDED,
                         MediaStore.Audio.Media.DURATION
                     )
                 } else {
                     arrayOf(
-                        MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
-                        MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.DATE_ADDED
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.MIME_TYPE,
+                        MediaStore.MediaColumns.DATE_ADDED
                     )
                 }
-                resolver.query(collection, projection, null, null, "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { cursor ->
+                resolver.query(
+                    collection,
+                    projection,
+                    null,
+                    null,
+                    "\${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                )?.use { cursor ->
                     val idIndex = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                     val nameIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                     val mimeIndex = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                     val dateIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
                     val durationIndex = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
                     var count = 0
-                    while (cursor.moveToNext() && count < 60) {
+                    while (cursor.moveToNext() && count < 80) {
                         val id = if (idIndex >= 0) cursor.getLong(idIndex) else continue
                         val itemUri = ContentUris.withAppendedId(collection, id)
                         val name = if (nameIndex >= 0) cursor.getString(nameIndex).orEmpty() else "Без названия"
                         val mime = if (mimeIndex >= 0) cursor.getString(mimeIndex).orEmpty() else ""
                         val date = if (dateIndex >= 0) cursor.getLong(dateIndex) else 0L
                         val duration = if (durationIndex >= 0) cursor.getLong(durationIndex) else 0L
-                        result += PickerMedia(itemUri, name, mime, date, duration, isVideo)
+                        val size = resolver.openAssetFileDescriptor(itemUri, "r")?.use { it.length } ?: 0L
+                        result += PickerMedia(itemUri, name, mime, date, type, size, duration)
                         count++
                     }
                 }
@@ -1576,35 +1678,78 @@ private suspend fun loadPickerMedia(context: Context, tab: MediaPickerTab): List
 
 private fun displayNameForUri(context: Context, uri: Uri): String =
     runCatching {
-        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        context.contentResolver.query(
+            uri,
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
     }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Файл"
+
+private fun sizeLabel(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L -> "%.1f ГБ".format(bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L -> "%.1f МБ".format(bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "%.0f КБ".format(bytes / 1024.0)
+    else -> "$bytes Б"
+}
+
+private fun durationLabel(durationMs: Long): String {
+    val seconds = (durationMs / 1000L).coerceAtLeast(0L)
+    return "%d:%02d".format(seconds / 60L, seconds % 60L)
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (String) -> Unit) {
+private fun MediaAttachmentPickerSheet(
+    onDismiss: () -> Unit,
+    onSelected: (List<PickerMedia>) -> Unit
+) {
     val context = LocalContext.current
     var selectedTab by rememberSaveable { mutableStateOf(MediaPickerTab.Gallery) }
     var media by remember { mutableStateOf(emptyList<PickerMedia>()) }
+    var selectedUris by remember { mutableStateOf(setOf<String>()) }
     var loading by remember { mutableStateOf(false) }
     var permissionVersion by remember { mutableIntStateOf(0) }
+    val selectedItems = media.filter { it.uri.toString() in selectedUris }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        permissionVersion++
-    }
-    val documentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { onSelected(displayNameForUri(context, it)) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissionVersion++ }
+
+    val documentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let {
+            val mime = context.contentResolver.getType(it) ?: "application/octet-stream"
+            val size = context.contentResolver.openAssetFileDescriptor(it, "r")?.use { fd -> fd.length } ?: 0L
+            onSelected(
+                listOf(
+                    PickerMedia(
+                        uri = it,
+                        displayName = displayNameForUri(context, it),
+                        mimeType = mime,
+                        dateAdded = System.currentTimeMillis() / 1000L,
+                        type = "file",
+                        sizeBytes = size
+                    )
+                )
+            )
+        }
     }
 
     fun requestCurrentPermission() {
         val permissions = when (selectedTab) {
             MediaPickerTab.Gallery -> when {
                 Build.VERSION.SDK_INT >= 34 -> arrayOf(
-                    Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
                     Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
                 )
                 Build.VERSION.SDK_INT >= 33 -> arrayOf(
-                    Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO
                 )
                 else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
@@ -1621,11 +1766,16 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
     }
 
     LaunchedEffect(selectedTab, permissionVersion) {
+        selectedUris = emptySet()
         if (selectedTab == MediaPickerTab.Files) {
             media = emptyList()
         } else {
-            val allowed = if (selectedTab == MediaPickerTab.Gallery) hasGalleryReadPermission(context) else hasAudioReadPermission(context)
-            if (allowed) {
+            val permitted = if (selectedTab == MediaPickerTab.Gallery) {
+                hasGalleryReadPermission(context)
+            } else {
+                hasAudioReadPermission(context)
+            }
+            if (permitted) {
                 loading = true
                 media = loadPickerMedia(context, selectedTab)
                 loading = false
@@ -1640,8 +1790,12 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
         contentColor = MaterialTheme.colorScheme.onSurface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 7.dp).size(width = 38.dp, height = 4.dp)
-                .clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)))
+            Box(
+                Modifier.padding(top = 10.dp, bottom = 7.dp)
+                    .size(width = 38.dp, height = 4.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
+            )
         }
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.78f).navigationBarsPadding()) {
@@ -1656,7 +1810,8 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
                             MediaPickerTab.Music -> "Музыка"
                             MediaPickerTab.Files -> "Файлы"
                         },
-                        fontSize = 19.sp, fontWeight = FontWeight.Bold
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold
                     )
                     Text(
                         when (selectedTab) {
@@ -1664,7 +1819,8 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
                             MediaPickerTab.Music -> "Аудиозаписи на устройстве"
                             MediaPickerTab.Files -> "Документы и другие файлы"
                         },
-                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "Закрыть") }
@@ -1672,7 +1828,9 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
 
             when (selectedTab) {
                 MediaPickerTab.Gallery, MediaPickerTab.Music -> {
-                    val permitted = if (selectedTab == MediaPickerTab.Gallery) hasGalleryReadPermission(context) else hasAudioReadPermission(context)
+                    val permitted = if (selectedTab == MediaPickerTab.Gallery) {
+                        hasGalleryReadPermission(context)
+                    } else hasAudioReadPermission(context)
                     if (!permitted) {
                         Column(
                             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp),
@@ -1681,16 +1839,21 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
                         ) {
                             Icon(
                                 if (selectedTab == MediaPickerTab.Gallery) Icons.Outlined.PhotoLibrary else Icons.Outlined.LibraryMusic,
-                                null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(44.dp)
+                                null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(44.dp)
                             )
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 if (selectedTab == MediaPickerTab.Gallery) "Разреши доступ к фото и видео" else "Разреши доступ к музыке",
-                                fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
                             )
                             Text(
-                                "Quarta покажет только файлы, которые доступны приложению.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center
+                                "Quarta покажет файлы, которые доступны приложению.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center
                             )
                             Spacer(Modifier.height(14.dp))
                             Button(onClick = { requestCurrentPermission() }) { Text("Разрешить доступ") }
@@ -1703,44 +1866,76 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Text(
                                 if (selectedTab == MediaPickerTab.Gallery) "Пока нет фото и видео" else "Музыкальные файлы не найдены",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp
                             )
                         }
                     } else if (selectedTab == MediaPickerTab.Gallery) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(3),
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 10.dp),
+                            contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             gridItems(media, key = { it.uri.toString() }) { item ->
+                                val selected = item.uri.toString() in selectedUris
                                 Box(
-                                    Modifier.fillMaxWidth().aspectRatio(0.82f).clip(RoundedCornerShape(5.dp))
+                                    Modifier.fillMaxWidth().aspectRatio(0.82f)
+                                        .clip(RoundedCornerShape(5.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
-                                        .combinedClickable(
-                                            onClick = { onSelected(item.displayName) },
-                                            onLongClick = { onSelected(item.displayName) }
-                                        )
-                                ) {
-                                    AsyncImage(
-                                        model = item.uri, contentDescription = item.displayName,
-                                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
-                                    )
-                                    if (item.isVideo) {
-                                        Box(
-                                            Modifier.align(Alignment.BottomStart).padding(6.dp)
-                                                .clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.62f))
-                                                .padding(horizontal = 7.dp, vertical = 4.dp)
-                                        ) {
-                                            Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                        .clickable {
+                                            selectedUris = if (selected) selectedUris - item.uri.toString()
+                                            else selectedUris + item.uri.toString()
                                         }
+                                ) {
+                                    if (item.type == "photo") {
+                                        AsyncImage(
+                                            model = item.uri,
+                                            contentDescription = item.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Box(
+                                            Modifier.fillMaxSize().background(Color(0xFF282633)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.PlayCircleOutline,
+                                                null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(44.dp)
+                                            )
+                                        }
+                                        Text(
+                                            durationLabel(item.durationMs),
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(Color.Black.copy(alpha = 0.62f))
+                                                .padding(horizontal = 5.dp, vertical = 3.dp)
+                                        )
                                     }
                                     Box(
-                                        Modifier.align(Alignment.TopEnd).padding(7.dp).size(20.dp)
-                                            .border(1.5.dp, Color.White, CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.12f), CircleShape)
-                                    )
+                                        Modifier.align(Alignment.TopEnd).padding(7.dp)
+                                            .size(23.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (selected) MaterialTheme.colorScheme.primary
+                                                else Color.Black.copy(alpha = 0.18f)
+                                            )
+                                            .border(1.5.dp, Color.White, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (selected) Icon(
+                                            Icons.Outlined.Check,
+                                            null,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1751,13 +1946,18 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
                             verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             items(media, key = { it.uri.toString() }) { item ->
+                                val selected = item.uri.toString() in selectedUris
                                 Row(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
-                                        .combinedClickable(
-                                            onClick = { onSelected(item.displayName) },
-                                            onLongClick = { onSelected(item.displayName) }
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
+                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
                                         )
+                                        .clickable {
+                                            selectedUris = if (selected) selectedUris - item.uri.toString()
+                                            else selectedUris + item.uri.toString()
+                                        }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1768,16 +1968,24 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
                                     ) { Icon(Icons.Outlined.MusicNote, null, tint = MaterialTheme.colorScheme.primary) }
                                     Spacer(Modifier.width(11.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(item.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                         Text(
-                                            if (item.durationMs > 0L) {
-                                                val seconds = item.durationMs / 1000L
-                                                "%d:%02d".format(seconds / 60L, seconds % 60L)
-                                            } else "Аудиофайл",
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp
+                                            item.displayName,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            "\${durationLabel(item.durationMs)} · \${sizeLabel(item.sizeBytes)}",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 11.sp
                                         )
                                     }
-                                    Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Icon(
+                                        if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                        null,
+                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
@@ -1790,12 +1998,19 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(Icons.Outlined.FolderOpen, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
+                        Icon(
+                            Icons.Outlined.FolderOpen,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(48.dp)
+                        )
                         Spacer(Modifier.height(12.dp))
                         Text("Выбери файл", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                         Text(
                             "Документы, архивы и другие типы файлов.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(16.dp))
                         Button(onClick = { documentLauncher.launch(arrayOf("*/*")) }) {
@@ -1803,6 +2018,25 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
                             Spacer(Modifier.width(8.dp))
                             Text("Открыть файлы")
                         }
+                    }
+                }
+            }
+
+            if (selectedItems.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "\${selectedItems.size} выбрано",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = { onSelected(selectedItems) }) {
+                        Icon(Icons.Outlined.Send, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Отправить")
                     }
                 }
             }
@@ -1835,7 +2069,8 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(
-                                    icon, null,
+                                    icon,
+                                    null,
                                     tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(24.dp)
                                 )
@@ -1848,6 +2083,170 @@ private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (Strin
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaAttachmentMessage(
+    attachment: ChatAttachment,
+    onOpen: () -> Unit
+) {
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(14.dp)
+    when (attachment.type) {
+        "photo" -> AsyncImage(
+            model = attachment.url,
+            contentDescription = attachment.fileName,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxWidth()
+                .aspectRatio(
+                    if (attachment.width > 0 && attachment.height > 0) {
+                        (attachment.width.toFloat() / attachment.height.toFloat()).coerceIn(0.72f, 1.65f)
+                    } else 1.25f
+                )
+                .clip(shape)
+                .clickable(onClick = onOpen)
+        )
+        "video" -> {
+            Box(
+                Modifier.fillMaxWidth().height(188.dp).clip(shape)
+                    .background(Color(0xFF17151F))
+            ) {
+                AndroidView(
+                    factory = { viewContext ->
+                        VideoView(viewContext).apply {
+                            setVideoURI(Uri.parse(attachment.url))
+                            val controller = MediaController(viewContext)
+                            controller.setAnchorView(this)
+                            setMediaController(controller)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+                Column(
+                    Modifier.align(Alignment.BottomStart).padding(8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.58f))
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Text(attachment.fileName, color = Color.White, maxLines = 1, fontSize = 11.sp)
+                    Text(
+                        "\${if (attachment.durationMs > 0L) durationLabel(attachment.durationMs) else "Видео"} · \${sizeLabel(attachment.sizeBytes)}",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+        "music" -> {
+            val mediaPlayer = remember(attachment.url) { MediaPlayer() }
+            var prepared by remember(attachment.url) { mutableStateOf(false) }
+            var playing by remember(attachment.url) { mutableStateOf(false) }
+            DisposableEffect(mediaPlayer, attachment.url) {
+                mediaPlayer.setOnPreparedListener {
+                    prepared = true
+                }
+                mediaPlayer.setOnCompletionListener {
+                    playing = false
+                    runCatching { mediaPlayer.seekTo(0) }
+                }
+                mediaPlayer.setOnErrorListener { _, _, _ ->
+                    playing = false
+                    false
+                }
+                runCatching {
+                    mediaPlayer.setDataSource(context, Uri.parse(attachment.url))
+                    mediaPlayer.prepareAsync()
+                }
+                onDispose {
+                    runCatching { mediaPlayer.release() }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().clip(shape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f))
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        if (prepared) {
+                            if (playing) {
+                                mediaPlayer.pause()
+                                playing = false
+                            } else {
+                                mediaPlayer.start()
+                                playing = true
+                            }
+                        }
+                    },
+                    enabled = prepared
+                ) {
+                    if (!prepared) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    else Icon(
+                        if (playing) Icons.Outlined.PauseCircleFilled else Icons.Outlined.PlayCircleFilled,
+                        null,
+                        modifier = Modifier.size(34.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Spacer(Modifier.width(7.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        attachment.fileName,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "\${if (attachment.durationMs > 0L) durationLabel(attachment.durationMs) else "Аудиофайл"} · \${sizeLabel(attachment.sizeBytes)}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp
+                    )
+                }
+                Icon(Icons.Outlined.MusicNote, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        else -> {
+            Surface(
+                onClick = onOpen,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
+                shape = shape
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.size(42.dp).clip(RoundedCornerShape(11.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            attachment.fileName,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "\${attachment.mimeType.ifBlank { "Файл" }} · \${sizeLabel(attachment.sizeBytes)}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                    }
+                    Icon(Icons.Outlined.Download, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
