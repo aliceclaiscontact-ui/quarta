@@ -1,6 +1,17 @@
 package com.quarta.app
 
 import android.app.Activity
+import android.Manifest
+import android.content.ContentUris
+import android.os.Build
+import android.provider.MediaStore
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.ui.text.style.TextAlign
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Color as AndroidColor
@@ -957,6 +968,7 @@ private fun ChatRoomScreen(
     var deletingMessage by remember(roomChat.id) { mutableStateOf<ChatMessage?>(null) }
     var editDraft by remember { mutableStateOf("") }
     var showRoomInfo by remember { mutableStateOf(false) }
+    var showAttachmentPicker by remember { mutableStateOf(false) }
     var channelJoined by rememberSaveable(roomChat.id, profile.uid) {
         mutableStateOf(roomChat.type != "channel" || roomChat.ownerUid == profile.uid || profile.uid in roomChat.memberUids || profile.uid in roomChat.participants)
     }
@@ -1306,7 +1318,17 @@ private fun ChatRoomScreen(
                             }
                         }
                     }
-                    Row(verticalAlignment = Alignment.Bottom) {
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                focusManager.clearFocus()
+                                showAttachmentPicker = true
+                            },
+                            modifier = Modifier.size(48.dp),
+                            shape = RoundedCornerShape(17.dp)
+                        ) {
+                            Icon(Icons.Outlined.AttachFile, "Прикрепить файл")
+                        }
                         OutlinedTextField(
                             value = draft,
                             onValueChange = { handleDraftChange(it) },
@@ -1317,7 +1339,6 @@ private fun ChatRoomScreen(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(onSend = { sendCurrentDraft() })
                         )
-                        Spacer(Modifier.width(8.dp))
                         FilledIconButton(
                             onClick = { sendCurrentDraft() },
                             enabled = draft.isNotBlank() && !sending,
@@ -1329,6 +1350,20 @@ private fun ChatRoomScreen(
                 }
             }
         }
+    }
+
+    if (showAttachmentPicker) {
+        MediaAttachmentPickerSheet(
+            onDismiss = { showAttachmentPicker = false },
+            onSelected = { displayName ->
+                showAttachmentPicker = false
+                Toast.makeText(
+                    context,
+                    "Выбрано: $displayName. Отправка вложений подключается отдельно.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        )
     }
 
     selectedActionMessage?.let { selected ->
@@ -1450,6 +1485,372 @@ private fun ChatRoomScreen(
             },
             onDismiss = { showRoomInfo = false }
         )
+    }
+}
+
+
+private enum class MediaPickerTab(val title: String) {
+    Gallery("Галерея"), Music("Музыка"), Files("Файл")
+}
+
+private data class PickerMedia(
+    val uri: Uri,
+    val displayName: String,
+    val mimeType: String,
+    val dateAdded: Long,
+    val durationMs: Long = 0L,
+    val isVideo: Boolean = false
+)
+
+private fun hasGalleryReadPermission(context: Context): Boolean {
+    fun granted(permission: String) =
+        ContextCompat.checkSelfPermission(context, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    return when {
+        Build.VERSION.SDK_INT >= 34 ->
+            granted(Manifest.permission.READ_MEDIA_IMAGES) ||
+                granted(Manifest.permission.READ_MEDIA_VIDEO) ||
+                granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        Build.VERSION.SDK_INT >= 33 ->
+            granted(Manifest.permission.READ_MEDIA_IMAGES) || granted(Manifest.permission.READ_MEDIA_VIDEO)
+        else -> granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+}
+
+private fun hasAudioReadPermission(context: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= 33) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    } else {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+private suspend fun loadPickerMedia(context: Context, tab: MediaPickerTab): List<PickerMedia> =
+    withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val result = mutableListOf<PickerMedia>()
+        val sources = when (tab) {
+            MediaPickerTab.Gallery -> listOf(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true
+            )
+            MediaPickerTab.Music -> listOf(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to false)
+            MediaPickerTab.Files -> emptyList()
+        }
+        sources.forEach { (collection, isVideo) ->
+            runCatching {
+                val projection = if (tab == MediaPickerTab.Music) {
+                    arrayOf(
+                        MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME,
+                        MediaStore.Audio.Media.MIME_TYPE, MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DURATION
+                    )
+                } else {
+                    arrayOf(
+                        MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.DATE_ADDED
+                    )
+                }
+                resolver.query(collection, projection, null, null, "\${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { cursor ->
+                    val idIndex = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                    val nameIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val mimeIndex = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                    val dateIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                    val durationIndex = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                    var count = 0
+                    while (cursor.moveToNext() && count < 60) {
+                        val id = if (idIndex >= 0) cursor.getLong(idIndex) else continue
+                        val itemUri = ContentUris.withAppendedId(collection, id)
+                        val name = if (nameIndex >= 0) cursor.getString(nameIndex).orEmpty() else "Без названия"
+                        val mime = if (mimeIndex >= 0) cursor.getString(mimeIndex).orEmpty() else ""
+                        val date = if (dateIndex >= 0) cursor.getLong(dateIndex) else 0L
+                        val duration = if (durationIndex >= 0) cursor.getLong(durationIndex) else 0L
+                        result += PickerMedia(itemUri, name, mime, date, duration, isVideo)
+                        count++
+                    }
+                }
+            }
+        }
+        result.sortedByDescending { it.dateAdded }
+    }
+
+private fun displayNameForUri(context: Context, uri: Uri): String =
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Файл"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (String) -> Unit) {
+    val context = LocalContext.current
+    var selectedTab by rememberSaveable { mutableStateOf(MediaPickerTab.Gallery) }
+    var media by remember { mutableStateOf(emptyList<PickerMedia>()) }
+    var loading by remember { mutableStateOf(false) }
+    var permissionVersion by remember { mutableIntStateOf(0) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permissionVersion++
+    }
+    val documentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { onSelected(displayNameForUri(context, it)) }
+    }
+
+    fun requestCurrentPermission() {
+        val permissions = when (selectedTab) {
+            MediaPickerTab.Gallery -> when {
+                Build.VERSION.SDK_INT >= 34 -> arrayOf(
+                    Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+                )
+                Build.VERSION.SDK_INT >= 33 -> arrayOf(
+                    Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO
+                )
+                else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+            MediaPickerTab.Music -> if (Build.VERSION.SDK_INT >= 33) {
+                arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
+            } else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            MediaPickerTab.Files -> emptyArray()
+        }
+        val missing = permissions.filter {
+            ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
+        else permissionVersion++
+    }
+
+    LaunchedEffect(selectedTab, permissionVersion) {
+        if (selectedTab == MediaPickerTab.Files) {
+            media = emptyList()
+        } else {
+            val allowed = if (selectedTab == MediaPickerTab.Gallery) hasGalleryReadPermission(context) else hasAudioReadPermission(context)
+            if (allowed) {
+                loading = true
+                media = loadPickerMedia(context, selectedTab)
+                loading = false
+            } else media = emptyList()
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(Modifier.padding(top = 10.dp, bottom = 7.dp).size(width = 38.dp, height = 4.dp)
+                .clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)))
+        }
+    ) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.78f).navigationBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when (selectedTab) {
+                            MediaPickerTab.Gallery -> "Недавние"
+                            MediaPickerTab.Music -> "Музыка"
+                            MediaPickerTab.Files -> "Файлы"
+                        },
+                        fontSize = 19.sp, fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        when (selectedTab) {
+                            MediaPickerTab.Gallery -> "Фото и видео с устройства"
+                            MediaPickerTab.Music -> "Аудиозаписи на устройстве"
+                            MediaPickerTab.Files -> "Документы и другие файлы"
+                        },
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "Закрыть") }
+            }
+
+            when (selectedTab) {
+                MediaPickerTab.Gallery, MediaPickerTab.Music -> {
+                    val permitted = if (selectedTab == MediaPickerTab.Gallery) hasGalleryReadPermission(context) else hasAudioReadPermission(context)
+                    if (!permitted) {
+                        Column(
+                            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                if (selectedTab == MediaPickerTab.Gallery) Icons.Outlined.PhotoLibrary else Icons.Outlined.LibraryMusic,
+                                null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(44.dp)
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                if (selectedTab == MediaPickerTab.Gallery) "Разреши доступ к фото и видео" else "Разреши доступ к музыке",
+                                fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
+                            )
+                            Text(
+                                "Quarta покажет только файлы, которые доступны приложению.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Button(onClick = { requestCurrentPermission() }) { Text("Разрешить доступ") }
+                        }
+                    } else if (loading) {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    } else if (media.isEmpty()) {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text(
+                                if (selectedTab == MediaPickerTab.Gallery) "Пока нет фото и видео" else "Музыкальные файлы не найдены",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp
+                            )
+                        }
+                    } else if (selectedTab == MediaPickerTab.Gallery) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            gridItems(media, key = { it.uri.toString() }) { item ->
+                                Box(
+                                    Modifier.fillMaxWidth().aspectRatio(0.82f).clip(RoundedCornerShape(5.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .combinedClickable(
+                                            onClick = { onSelected(item.displayName) },
+                                            onLongClick = { onSelected(item.displayName) }
+                                        )
+                                ) {
+                                    AsyncImage(
+                                        model = item.uri, contentDescription = item.displayName,
+                                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+                                    )
+                                    if (item.isVideo) {
+                                        Box(
+                                            Modifier.align(Alignment.BottomStart).padding(6.dp)
+                                                .clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.62f))
+                                                .padding(horizontal = 7.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                    Box(
+                                        Modifier.align(Alignment.TopEnd).padding(7.dp).size(20.dp)
+                                            .border(1.5.dp, Color.White, CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.12f), CircleShape)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            items(media, key = { it.uri.toString() }) { item ->
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+                                        .combinedClickable(
+                                            onClick = { onSelected(item.displayName) },
+                                            onLongClick = { onSelected(item.displayName) }
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) { Icon(Icons.Outlined.MusicNote, null, tint = MaterialTheme.colorScheme.primary) }
+                                    Spacer(Modifier.width(11.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(item.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            if (item.durationMs > 0L) {
+                                                val seconds = item.durationMs / 1000L
+                                                "%d:%02d".format(seconds / 60L, seconds % 60L)
+                                            } else "Аудиофайл",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp
+                                        )
+                                    }
+                                    Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                MediaPickerTab.Files -> {
+                    Column(
+                        Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Outlined.FolderOpen, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text("Выбери файл", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        Text(
+                            "Документы, архивы и другие типы файлов.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Button(onClick = { documentLauncher.launch(arrayOf("*/*")) }) {
+                            Icon(Icons.Outlined.FolderOpen, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Открыть файлы")
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                tonalElevation = 5.dp,
+                shadowElevation = 8.dp,
+                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    listOf(
+                        MediaPickerTab.Gallery to Icons.Outlined.PhotoLibrary,
+                        MediaPickerTab.Music to Icons.Outlined.MusicNote,
+                        MediaPickerTab.Files to Icons.Outlined.InsertDriveFile
+                    ).forEach { (tab, icon) ->
+                        val selected = selectedTab == tab
+                        Surface(
+                            onClick = { selectedTab = tab },
+                            modifier = Modifier.weight(1f),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else Color.Transparent,
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Column(
+                                Modifier.padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    icon, null,
+                                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Text(
+                                    tab.title,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
