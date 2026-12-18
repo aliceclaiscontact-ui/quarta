@@ -297,7 +297,11 @@ class AccountRepository(context: Context) {
             bio = snapshot.child("bio").getValue(String::class.java).orEmpty(),
             profileColor = snapshot.child("profileColor").getValue(String::class.java) ?: "#487898",
             emojiStatus = snapshot.child("emojiStatus").getValue(String::class.java).orEmpty(),
-            customStatus = snapshot.child("customStatus/text").getValue(String::class.java).orEmpty().let { value ->\n                val expiry = snapshot.child("customStatus/expiresAt").getValue(Long::class.java)\n                if (expiry != null && expiry <= System.currentTimeMillis()) "" else value\n            },\n            customStatusExpiresAt = snapshot.child("customStatus/expiresAt").getValue(Long::class.java),
+            customStatus = snapshot.child("customStatus/text").getValue(String::class.java).orEmpty().let { value ->
+                val expiry = snapshot.child("customStatus/expiresAt").getValue(Long::class.java)
+                if (expiry != null && expiry <= System.currentTimeMillis()) "" else value
+            },
+            customStatusExpiresAt = snapshot.child("customStatus/expiresAt").getValue(Long::class.java),
             personalChannelId = snapshot.child("personalChannelId").getValue(String::class.java).orEmpty(),
             subscription = snapshot.child("subscription").getValue(String::class.java) ?: "free",
             phoneNumber = snapshot.child("phoneNumber").getValue(String::class.java).orEmpty(),
