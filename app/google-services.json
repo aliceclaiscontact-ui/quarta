@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "719113723310",
+    "firebase_url": "https://quarta-b5f4f-default-rtdb.firebaseio.com",
+    "project_id": "quarta-b5f4f",
+    "storage_bucket": "quarta-b5f4f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:719113723310:android:121953e70a0338ca847c3f",
+        "android_client_info": {
+          "package_name": "com.quarta.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCGzoPpsq1hAKj632RDyv6RyPt8u96XKMs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
