@@ -2569,14 +2569,14 @@ private fun SettingsScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Мой профиль", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
-                        listOf(profile.firstName, profile.lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "@\${profile.nickname}" },
+                        listOf(profile.firstName, profile.lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "@${profile.nickname}" },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 13.sp,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text("@\${profile.nickname}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                    Text("@${profile.nickname}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 }
                 Icon(Icons.Outlined.ChevronRight, "Открыть профиль", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
