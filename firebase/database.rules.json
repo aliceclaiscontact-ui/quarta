@@ -5,13 +5,29 @@
     "users": {
       "$uid": {
         ".read": "auth !== null && auth.uid === $uid",
-        ".write": "auth !== null && auth.uid === $uid"
+        ".write": "auth !== null && auth.uid === $uid",
+        "subscription": {
+          ".write": "auth !== null && (auth.uid === $uid || root.child('system').child('ownerUid').val() === auth.uid)",
+          ".validate": "newData.isString() && (newData.val() === 'free' || newData.val() === data.val() || root.child('system').child('ownerUid').val() === auth.uid)"
+        },
+        "verified": {
+          ".write": "auth !== null && (auth.uid === $uid || root.child('system').child('ownerUid').val() === auth.uid)",
+          ".validate": "newData.val() === false || newData.val() === data.val() || root.child('system').child('ownerUid').val() === auth.uid"
+        }
       }
     },
     "publicProfiles": {
       ".read": "auth !== null",
       "$uid": {
-        ".write": "auth !== null && auth.uid === $uid"
+        ".write": "auth !== null && auth.uid === $uid",
+        "subscription": {
+          ".write": "auth !== null && (auth.uid === $uid || root.child('system').child('ownerUid').val() === auth.uid)",
+          ".validate": "newData.isString() && (newData.val() === 'free' || newData.val() === data.val() || root.child('system').child('ownerUid').val() === auth.uid)"
+        },
+        "verified": {
+          ".write": "auth !== null && (auth.uid === $uid || root.child('system').child('ownerUid').val() === auth.uid)",
+          ".validate": "newData.val() === false || newData.val() === data.val() || root.child('system').child('ownerUid').val() === auth.uid"
+        }
       }
     },
     "nicknames": {
@@ -29,7 +45,7 @@
     "publicChannels": {
       ".read": "auth !== null",
       "$chatId": {
-        ".write": "auth !== null && root.child('chats').child($chatId).child('ownerUid').val() === auth.uid"
+        ".write": "auth !== null && (root.child('chats').child($chatId).child('ownerUid').val() === auth.uid || data.child('ownerUid').val() === auth.uid)"
       }
     },
     "chatMembers": {
@@ -64,7 +80,7 @@
     },
     "chats": {
       "$chatId": {
-        ".read": "auth !== null && (data.child('type').val() === 'channel' || data.child('members').child(auth.uid).val() === true || data.child('participants').val().contains(auth.uid))",
+        ".read": "auth !== null && (!data.exists() || data.child('type').val() === 'channel' || data.child('members').child(auth.uid).val() === true)",
         ".write": "auth !== null && ((!data.exists() && newData.child('ownerUid').val() === auth.uid && newData.child('members').child(auth.uid).val() === true) || data.child('ownerUid').val() === auth.uid)",
         "members": {
           "$memberUid": {
@@ -73,22 +89,22 @@
           }
         },
         "participants": {
-          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && data.parent().child('members').child(auth.uid).val() === true && !newData.parent().child('members').child(auth.uid).exists()"
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && !newData.parent().child('members').child(auth.uid).exists()"
         },
         "admins": {
-          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && data.val().contains(auth.uid) && !newData.val().contains(auth.uid)"
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && !newData.parent().child('members').child(auth.uid).exists()"
         },
         "encryptedKeys": {
-          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.parent().child('keyVersion').val() === data.parent().child('keyVersion').val() + 1 && newData.parent().child('members').child(auth.uid).val() !== true"
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.parent().child('keyVersion').val() === data.parent().child('keyVersion').val() + 1 && !newData.parent().child('members').child(auth.uid).exists()"
         },
         "keyIssuerUid": {
-          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.val() === auth.uid && newData.parent().child('members').child(auth.uid).val() !== true"
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.val() === auth.uid && !newData.parent().child('members').child(auth.uid).exists()"
         },
         "keyVersion": {
-          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.val() === data.val() + 1 && newData.parent().child('members').child(auth.uid).val() !== true"
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.val() === data.val() + 1 && !newData.parent().child('members').child(auth.uid).exists()"
         },
         "keyVersions": {
-          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.parent().child('keyVersion').val() === data.parent().child('keyVersion').val() + 1 && newData.parent().child('members').child(auth.uid).val() !== true"
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.parent().child('keyVersion').val() === data.parent().child('keyVersion').val() + 1 && !newData.parent().child('members').child(auth.uid).exists()"
         },
         "updatedAt": {
           ".write": "auth !== null && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
@@ -105,17 +121,17 @@
       "$chatId": {
         ".read": "auth !== null && (root.child('chats').child($chatId).child('type').val() === 'channel' || root.child('chats').child($chatId).child('members').child(auth.uid).val() === true)",
         "$messageId": {
-          ".write": "auth !== null && ((root.child('chats').child($chatId).child('type').val() === 'channel' && root.child('chats').child($chatId).child('admins').val().contains(auth.uid) && (data.exists() ? (!newData.exists() || newData.child('senderUid').val() === data.child('senderUid').val()) : newData.child('senderUid').val() === auth.uid)) || (root.child('chats').child($chatId).child('type').val() !== 'channel' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && (data.exists() ? (data.child('senderUid').val() === auth.uid && (!newData.exists() || newData.child('senderUid').val() === auth.uid)) : newData.child('senderUid').val() === auth.uid)))",
+          ".write": "auth !== null && ((root.child('chats').child($chatId).child('type').val() === 'channel' && (root.child('chats').child($chatId).child('ownerUid').val() === auth.uid || root.child('chats').child($chatId).child('admins').child('0').val() === auth.uid || root.child('chats').child($chatId).child('admins').child('1').val() === auth.uid || root.child('chats').child($chatId).child('admins').child('2').val() === auth.uid || root.child('chats').child($chatId).child('admins').child('3').val() === auth.uid || root.child('chats').child($chatId).child('admins').child('4').val() === auth.uid || root.child('chats').child($chatId).child('admins').child('5').val() === auth.uid || root.child('chats').child($chatId).child('admins').child('6').val() === auth.uid || root.child('chats').child($chatId).child('admins').child('7').val() === auth.uid || root.child('chats').child($chatId).child('admins').child('8').val() === auth.uid || root.child('chats').child($chatId).child('admins').child('9').val() === auth.uid) && (data.exists() ? (!newData.exists() || newData.child('senderUid').val() === data.child('senderUid').val()) : newData.child('senderUid').val() === auth.uid)) || (root.child('chats').child($chatId).child('type').val() !== 'channel' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && (data.exists() ? (data.child('senderUid').val() === auth.uid && (!newData.exists() || newData.child('senderUid').val() === auth.uid)) : newData.child('senderUid').val() === auth.uid)))",
           ".validate": "!newData.exists() || (newData.child('id').isString() && newData.child('senderUid').isString() && newData.child('createdAt').isNumber())",
           "readBy": {
             "$uid": {
-              ".write": "auth !== null && auth.uid === $uid && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
+              ".write": "auth !== null && auth.uid === $uid && (root.child('chats').child($chatId).child('members').child(auth.uid).val() === true || root.child('chats').child($chatId).child('type').val() === 'channel')",
               ".validate": "newData.val() === true"
             }
           },
           "reactions": {
             "$uid": {
-              ".write": "auth !== null && auth.uid === $uid && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
+              ".write": "auth !== null && auth.uid === $uid && (root.child('chats').child($chatId).child('members').child(auth.uid).val() === true || root.child('chats').child($chatId).child('type').val() === 'channel')",
               ".validate": "newData.val() === '❤️' || newData.val() === '💜' || newData.val() === '🔥' || newData.val() === '😂' || newData.val() === '👍' || newData.val() === '😮'"
             }
           }
