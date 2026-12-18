@@ -152,6 +152,13 @@ class ChatRepository(
         return if (chat.type == "channel") "Канал" else "Группа"
     }
 
+    suspend fun loadOwnedChannels(profile: QuartaProfile): List<ChatItem> {
+        val snapshot = database.getReference("chats").get().await()
+        return snapshot.children.mapNotNull(::parseChat)
+            .filter { it.type == "channel" && it.ownerUid == profile.uid }
+            .sortedBy { it.title.lowercase() }
+    }
+
     suspend fun loadContacts(profile: QuartaProfile): List<UserSearchResult> {
         val contactSnapshot = database.getReference("users/${profile.uid}/contacts").get().await()
         val contactUids = contactSnapshot.children.mapNotNull { it.getValue(String::class.java) }
