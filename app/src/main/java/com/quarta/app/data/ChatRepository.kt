@@ -962,7 +962,7 @@ class ChatRepository(
             .toSet()
         val legacyParticipants = snapshot.child("participants").children
             .mapNotNull { it.getValue(String::class.java) }
-        val participants = if (type == "channel" && indexedMembers.isNotEmpty()) {
+        val participants = if (indexedMembers.isNotEmpty()) {
             indexedMembers.toList()
         } else {
             legacyParticipants
