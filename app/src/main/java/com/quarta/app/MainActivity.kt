@@ -58,6 +58,7 @@ import com.quarta.app.data.ChatRepository
 import com.quarta.app.data.DecryptedMessage
 import com.quarta.app.data.QuartaProfile
 import com.quarta.app.data.UserSearchResult
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -837,6 +838,9 @@ private fun ChatRoomScreen(
     var draft by rememberSaveable(chat.id) { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var replyingTo by remember(chat.id) { mutableStateOf<ChatMessage?>(null) }
+    var someoneTyping by remember(chat.id) { mutableStateOf(false) }
+    var typingActive by remember(chat.id) { mutableStateOf(false) }
+    var typingJob by remember(chat.id) { mutableStateOf<Job?>(null) }
     var selectedActionMessage by remember(chat.id) { mutableStateOf<DecryptedMessage?>(null) }
     var editingMessage by remember(chat.id) { mutableStateOf<DecryptedMessage?>(null) }
     var deletingMessage by remember(chat.id) { mutableStateOf<ChatMessage?>(null) }
@@ -857,10 +861,33 @@ private fun ChatRoomScreen(
     }
     var error by remember { mutableStateOf<String?>(null) }
 
+    fun handleDraftChange(value: String) {
+        draft = value
+        if (value.isBlank()) {
+            typingJob?.cancel()
+            typingActive = false
+            scope.launch { runCatching { repository.setTyping(profile, chat, false) } }
+            return
+        }
+        if (!typingActive) {
+            typingActive = true
+            scope.launch { runCatching { repository.setTyping(profile, chat, true) } }
+        }
+        typingJob?.cancel()
+        typingJob = scope.launch {
+            delay(2_500)
+            runCatching { repository.setTyping(profile, chat, false) }
+            typingActive = false
+        }
+    }
+
     fun sendCurrentDraft() {
         val text = draft.trim()
         if (text.isBlank() || sending) return
         val replyId = replyingTo?.id
+        typingJob?.cancel()
+        typingActive = false
+        scope.launch { runCatching { repository.setTyping(profile, chat, false) } }
         draft = ""
         replyingTo = null
         focusManager.clearFocus()
@@ -872,6 +899,22 @@ private fun ChatRoomScreen(
                     Toast.makeText(context, it.message ?: "Не удалось отправить сообщение", Toast.LENGTH_LONG).show()
                 }
             sending = false
+        }
+    }
+
+    DisposableEffect(chat.id, profile.uid) {
+        val listener = repository.observeTyping(
+            chatId = chat.id,
+            currentUid = profile.uid,
+            onChanged = { someoneTyping = it },
+            onError = { error = it.message ?: "Не удалось получить статус набора" }
+        )
+        onDispose {
+            listener.remove()
+            typingJob?.cancel()
+            if (typingActive) {
+                scope.launch { runCatching { repository.setTyping(profile, chat, false) } }
+            }
         }
     }
 
@@ -910,13 +953,13 @@ private fun ChatRoomScreen(
             Column(Modifier.weight(1f)) {
                 Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
                 Text(
-                    when (chat.type) {
+                    if (someoneTyping) "Печатает…" else when (chat.type) {
                         "favorites" -> "Только вы"
                         "group" -> "${chat.participants.size} участника"
                         "channel" -> "Канал"
                         else -> "Сквозное шифрование"
                     },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (someoneTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp
                 )
             }
@@ -981,6 +1024,31 @@ private fun ChatRoomScreen(
                                         Spacer(Modifier.height(4.dp))
                                     }
                                     Text(item.text, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
+                                    if (item.message.reactions.isNotEmpty()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            item.message.reactions.entries.groupBy { it.value }.forEach { (emoji, entries) ->
+                                                val selected = entries.any { it.key == profile.uid }
+                                                Surface(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            runCatching { repository.toggleReaction(profile, chat, item.message, emoji) }
+                                                                .onFailure { Toast.makeText(context, it.message ?: "Не удалось поставить реакцию", Toast.LENGTH_SHORT).show() }
+                                                        }
+                                                    },
+                                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                                                    shape = RoundedCornerShape(99.dp)
+                                                ) {
+                                                    Text(
+                                                        "$emoji ${entries.size}",
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        fontSize = 10.sp,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     Spacer(Modifier.height(4.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1031,7 +1099,7 @@ private fun ChatRoomScreen(
                 Row(verticalAlignment = Alignment.Bottom) {
                     OutlinedTextField(
                         value = draft,
-                        onValueChange = { draft = it },
+                        onValueChange = { handleDraftChange(it) },
                         modifier = Modifier.weight(1f),
                         placeholder = { Text("Сообщение…") },
                         shape = RoundedCornerShape(22.dp),
@@ -1059,6 +1127,22 @@ private fun ChatRoomScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(selected.text, color = MaterialTheme.colorScheme.onSurface, maxLines = 4)
+                    Text("Реакция", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("❤️", "💜", "🔥", "😂", "👍", "😮").forEach { emoji ->
+                            FilterChip(
+                                selected = selected.message.reactions[profile.uid] == emoji,
+                                onClick = {
+                                    scope.launch {
+                                        runCatching { repository.toggleReaction(profile, chat, selected.message, emoji) }
+                                            .onFailure { Toast.makeText(context, it.message ?: "Не удалось поставить реакцию", Toast.LENGTH_SHORT).show() }
+                                    }
+                                    selectedActionMessage = null
+                                },
+                                label = { Text(emoji, fontSize = 13.sp) }
+                            )
+                        }
+                    }
                     Text("Действия", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 }
             },
