@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -52,6 +53,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.viewinterop.AndroidView
 import android.widget.VideoView
 import androidx.compose.ui.text.font.FontWeight
@@ -119,6 +123,19 @@ private fun QuartaTheme(content: @Composable () -> Unit) {
         else -> true
     }
     val primary = QUARTA_PALETTE_COLORS[QuartaThemeState.palette] ?: QUARTA_PALETTE_COLORS.getValue("violet")
+    val view = LocalView.current
+    SideEffect {
+        val window = view.context.findActivity()?.window
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.statusBarColor = AndroidColor.TRANSPARENT
+            window.navigationBarColor = AndroidColor.TRANSPARENT
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
     val colors = if (dark) {
         darkColorScheme(
             primary = primary,
@@ -212,6 +229,10 @@ private fun QuartaRoot() {
     var error by remember { mutableStateOf<String?>(null) }
     var tab by rememberSaveable { mutableStateOf(MainTab.Chats) }
     var addAccountDialog by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = tab == MainTab.Profile || tab == MainTab.Search) {
+        tab = if (tab == MainTab.Profile) MainTab.Settings else MainTab.Chats
+    }
 
     LaunchedEffect(Unit) {
         for (username in savedAccounts) {
@@ -917,6 +938,7 @@ private fun ChatRoomScreen(
     repository: ChatRepository,
     onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
     var roomChat by remember(chat.id) { mutableStateOf(chat) }
 
     val context = LocalContext.current
@@ -1053,7 +1075,7 @@ private fun ChatRoomScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(wallpaperBrush)) {
+    Column(Modifier.fillMaxSize().background(wallpaperBrush).imePadding()) {
         Row(
             Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)).padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
