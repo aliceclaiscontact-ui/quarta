@@ -1060,6 +1060,7 @@ private fun ChatRoomScreen(
                                                                 .onFailure { Toast.makeText(context, it.message ?: "Не удалось поставить реакцию", Toast.LENGTH_SHORT).show() }
                                                         }
                                                     },
+                                                    enabled = chat.type != "channel" || channelJoined,
                                                     color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
                                                     shape = RoundedCornerShape(99.dp)
                                                 ) {
@@ -1396,10 +1397,17 @@ private fun RoomInfoDialog(
                     Text(chat.description, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
                 }
                 if (chat.type == "group" || chat.type == "channel") {
-                    ProfileField("Участники", memberCount.toString())
+                    ProfileField(if (chat.type == "channel") "Подписчики" else "Участники", memberCount.toString())
+                    if (chat.type == "channel" && chat.nickname.isNotBlank()) {
+                        ProfileField("Юзернейм канала", "@${chat.nickname}")
+                        ProfileField("Тип публикаций", "Публичные · доступны посетителям")
+                    }
                     ProfileField("Владелец", if (chat.ownerUid == profile.uid) "Вы" else chat.ownerUid.ifBlank { "Не указан" })
                     ProfileField("Администраторы", chat.admins.size.toString())
-                    ProfileField("Шифрование", "Отдельный ключ для каждого участника")
+                    ProfileField(
+                        "Безопасность",
+                        if (chat.type == "channel") "Публичный контент (не E2EE)" else "Сквозное шифрование ECDH P-256 + AES-GCM"
+                    )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         if (chat.type == "channel") "Подписчики" else "Участники группы",
@@ -1479,8 +1487,8 @@ private fun RoomInfoDialog(
         },
         confirmButton = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if ((chat.type == "group" || chat.type == "channel") && chat.ownerUid == profile.uid) {
-                    TextButton(onClick = { showAddMembers = true }) { Text("Добавить") }
+                if (chat.type == "group" && chat.ownerUid == profile.uid) {
+                    TextButton(onClick = { showAddMembers = true }) { Text("Добавить участника") }
                 }
                 TextButton(onClick = onDismiss) { Text("Готово") }
             }
