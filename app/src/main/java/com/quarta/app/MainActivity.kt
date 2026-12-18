@@ -16,6 +16,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -332,6 +334,7 @@ private fun ChatsScreen(
     var chats by remember { mutableStateOf(emptyList<ChatItem>()) }
     var titles by remember { mutableStateOf(emptyMap<String, String>()) }
     var selectedChat by remember { mutableStateOf<ChatItem?>(null) }
+    var showCreateRoom by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(profile.uid) {
@@ -385,13 +388,8 @@ private fun ChatsScreen(
                     IconButton(onClick = onFindPeople) {
                         Icon(Icons.Outlined.EditNote, "Найти собеседника", tint = QViolet)
                     }
-                    IconButton(onClick = {
-                        scope.launch {
-                            runCatching { repository.ensureFavorites(profile) }
-                                .onFailure { error = it.message }
-                        }
-                    }) {
-                        Icon(Icons.Outlined.Add, "Обновить", tint = QViolet)
+                    IconButton(onClick = { showCreateRoom = true }) {
+                        Icon(Icons.Outlined.Add, "Создать группу или канал", tint = QViolet)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -433,6 +431,168 @@ private fun ChatsScreen(
             )
         }
     }
+
+    if (showCreateRoom) {
+        NewRoomDialog(
+            profile = profile,
+            repository = repository,
+            onDismiss = { showCreateRoom = false },
+            onCreated = { created ->
+                selectedChat = created
+                showCreateRoom = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun NewRoomDialog(
+    profile: QuartaProfile,
+    repository: ChatRepository,
+    onDismiss: () -> Unit,
+    onCreated: (ChatItem) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var roomType by remember { mutableStateOf("group") }
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf(emptyList<UserSearchResult>()) }
+    var selectedMembers by remember { mutableStateOf(emptyMap<String, UserSearchResult>()) }
+    var creating by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(query, roomType) {
+        if (roomType != "group" || query.trim().length < 2) {
+            results = emptyList()
+        } else {
+            delay(300)
+            runCatching { repository.searchUsers(query, profile.uid) }
+                .onSuccess { results = it }
+                .onFailure { error = it.message ?: "Поиск участников не удался" }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (roomType == "group") "Новая группа" else "Новый канал") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = roomType == "group",
+                        onClick = { roomType = "group"; error = null },
+                        label = { Text("Группа") },
+                        leadingIcon = { Icon(Icons.Outlined.Groups, null) }
+                    )
+                    FilterChip(
+                        selected = roomType == "channel",
+                        onClick = { roomType = "channel"; error = null },
+                        label = { Text("Канал") },
+                        leadingIcon = { Icon(Icons.Outlined.Campaign, null) }
+                    )
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Название") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Описание (необязательно)") },
+                    maxLines = 3,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                if (roomType == "group") {
+                    Text("Участники", color = QText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Найти по @username") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    if (selectedMembers.isNotEmpty()) {
+                        Text("Выбрано: ${selectedMembers.size}", color = QViolet, fontSize = 12.sp)
+                        selectedMembers.values.forEach { member ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("@${member.nickname}", color = QText, modifier = Modifier.weight(1f), fontSize = 12.sp)
+                                IconButton(onClick = {
+                                    selectedMembers = selectedMembers - member.uid
+                                }) { Icon(Icons.Outlined.Close, "Убрать", tint = QMuted) }
+                            }
+                        }
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        results.forEach { user ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(user.displayName, color = QText, fontSize = 13.sp)
+                                    Text("@${user.nickname}", color = QMuted, fontSize = 11.sp)
+                                }
+                                Checkbox(
+                                    checked = selectedMembers.containsKey(user.uid),
+                                    onCheckedChange = { checked ->
+                                        selectedMembers = if (checked) selectedMembers + (user.uid to user)
+                                        else selectedMembers - user.uid
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Text("Участники получат отдельный зашифрованный ключ комнаты.", color = QMuted, fontSize = 11.sp)
+                } else {
+                    Text("Канал создаётся с вами в качестве владельца и администратора. Публикация разрешена только администраторам.", color = QMuted, fontSize = 11.sp)
+                }
+                if (error != null) {
+                    Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (!creating) {
+                        creating = true
+                        scope.launch {
+                            val result = runCatching {
+                                if (roomType == "group") {
+                                    repository.createGroup(profile, title, selectedMembers.keys.toList(), description)
+                                } else {
+                                    repository.createChannel(profile, title, description)
+                                }
+                            }
+                            result.onSuccess(onCreated).onFailure {
+                                error = it.message ?: "Не удалось создать комнату"
+                                Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+                            }
+                            creating = false
+                        }
+                    }
+                },
+                enabled = !creating && title.isNotBlank() && (roomType == "channel" || selectedMembers.isNotEmpty())
+            ) {
+                Text(if (creating) "Создаём…" else "Создать")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !creating) { Text("Отмена") } }
+    )
 }
 
 @Composable
