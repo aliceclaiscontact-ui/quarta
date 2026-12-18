@@ -656,8 +656,10 @@ class ChatRepository(
         message: ChatMessage,
         emoji: String
     ) {
-        check(chat.participants.contains(profile.uid) || chat.ownerUid == profile.uid) {
-            "Вы не состоите в этой беседе"
+        val membership = database.getReference("chats/${chat.id}/participants").get().await()
+        val isMember = membership.children.any { it.getValue(String::class.java) == profile.uid }
+        check(isMember || chat.ownerUid == profile.uid) {
+            "Подпишитесь на канал или вступите в группу, чтобы реагировать"
         }
         require(emoji in setOf("❤️", "💜", "🔥", "😂", "👍", "😮")) { "Недопустимая реакция" }
         val reference = database.getReference("messages/${chat.id}/${message.id}/reactions/${profile.uid}")
