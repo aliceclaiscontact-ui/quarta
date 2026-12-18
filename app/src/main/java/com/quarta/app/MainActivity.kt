@@ -203,7 +203,14 @@ private fun QuartaRoot() {
                     onPendingConsumed = { pendingChat = null },
                     onFindPeople = { tab = MainTab.Search }
                 )
-                MainTab.Contacts -> SimpleListScreen("Контакты", "Контакты и быстрые переходы будут подключены следующим этапом.", Icons.Outlined.PeopleAlt)
+                MainTab.Contacts -> ContactsScreen(
+                    profile = activeProfile,
+                    repository = chatRepository,
+                    onOpenChat = { chat ->
+                        pendingChat = chat
+                        tab = MainTab.Chats
+                    }
+                )
                 MainTab.Search -> SearchScreen(
                     profile = activeProfile,
                     repository = chatRepository,
@@ -319,6 +326,85 @@ private fun QInput(value: String, onChange: (String) -> Unit, label: String) {
         modifier = Modifier.fillMaxWidth(), label = { Text(label) },
         singleLine = true, shape = RoundedCornerShape(18.dp)
     )
+}
+
+@Composable
+private fun ContactsScreen(
+    profile: QuartaProfile,
+    repository: ChatRepository,
+    onOpenChat: (ChatItem) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var contacts by remember { mutableStateOf(emptyList<UserSearchResult>()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun refresh() {
+        scope.launch {
+            loading = true
+            runCatching { repository.loadContacts(profile) }
+                .onSuccess { contacts = it }
+                .onFailure { error = it.message ?: "Не удалось загрузить контакты" }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(profile.uid) { refresh() }
+
+    Column(Modifier.fillMaxSize().background(QDark).padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(18.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Контакты", color = QText, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Text("${contacts.size} сохранённых", color = QMuted, fontSize = 12.sp)
+            }
+            IconButton(onClick = { refresh() }) {
+                Icon(Icons.Outlined.Refresh, "Обновить", tint = QViolet)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        when {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            error != null -> Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+            contacts.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                EmptyState(Icons.Outlined.PeopleAlt, "Контактов пока нет", "Найди человека во вкладке «Поиск» и добавь его в контакты.")
+            }
+            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                items(contacts, key = { it.uid }) { contact ->
+                    Surface(color = QCard, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF39324F)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(contact.firstName.firstOrNull()?.uppercase() ?: "Q", color = QText, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(11.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(contact.displayName, color = QText, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text("@${contact.nickname}", color = QMuted, fontSize = 11.sp)
+                                if (contact.bio.isNotBlank()) Text(contact.bio, color = QMuted, fontSize = 11.sp, maxLines = 1)
+                            }
+                            FilledTonalIconButton(
+                                onClick = {
+                                    scope.launch {
+                                        runCatching { repository.openDirectChat(profile, contact.uid) }
+                                            .onSuccess(onOpenChat)
+                                            .onFailure {
+                                                Toast.makeText(context, it.message ?: "Не удалось открыть чат", Toast.LENGTH_LONG).show()
+                                            }
+                                    }
+                                }
+                            ) { Icon(Icons.Outlined.Chat, "Написать") }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -908,6 +994,12 @@ private fun AddMembersDialog(
     var selected by remember { mutableStateOf(emptyMap<String, UserSearchResult>()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var contactUids by remember { mutableStateOf(emptySet<String>()) }
+
+    LaunchedEffect(profile.uid) {
+        runCatching { repository.loadContacts(profile) }
+            .onSuccess { contactUids = it.map(UserSearchResult::uid).toSet() }
+    }
 
     LaunchedEffect(query) {
         if (query.trim().length < 2) results = emptyList()
@@ -1061,6 +1153,26 @@ private fun SearchScreen(
                                 }
                                 Text("@${user.nickname}", color = QMuted, fontSize = 11.sp)
                                 if (user.bio.isNotBlank()) Text(user.bio, color = QMuted, fontSize = 11.sp, maxLines = 1)
+                            }
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        runCatching {
+                                            if (user.uid in contactUids) repository.removeContact(profile, user.uid)
+                                            else repository.addContact(profile, user.uid)
+                                        }.onSuccess {
+                                            contactUids = if (user.uid in contactUids) contactUids - user.uid else contactUids + user.uid
+                                        }.onFailure {
+                                            Toast.makeText(context, it.message ?: "Не удалось изменить контакты", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    if (user.uid in contactUids) Icons.Outlined.PersonRemove else Icons.Outlined.PersonAdd,
+                                    if (user.uid in contactUids) "Убрать из контактов" else "Добавить в контакты",
+                                    tint = QViolet
+                                )
                             }
                             FilledTonalIconButton(
                                 onClick = {
