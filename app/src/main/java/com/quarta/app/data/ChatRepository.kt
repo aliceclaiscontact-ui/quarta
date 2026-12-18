@@ -596,6 +596,39 @@ class ChatRepository(
             ?: error("Не удалось удалить участника")
     }
 
+    suspend fun leaveGroup(profile: QuartaProfile, chat: ChatItem): ChatItem {
+        require(chat.type == "group") { "Это не закрытая группа" }
+        check(chat.ownerUid != profile.uid) {
+            "Владелец должен сначала передать права другому участнику"
+        }
+        check(profile.uid in chat.participants) { "Вы уже не состоите в этой группе" }
+        val remaining = chat.participants.filterNot { it == profile.uid }
+        require(remaining.isNotEmpty()) { "В группе должен остаться хотя бы один участник" }
+
+        val nextVersion = chat.keyVersion + 1
+        val nextKey = E2eeCrypto.generateChatKeyBase64()
+        val nextPackages = wrapKeyForParticipants(profile, remaining, nextKey)
+        val updates = mutableMapOf<String, Any>(
+            "participants" to remaining,
+            "encryptedKeys" to nextPackages,
+            "keyIssuerUid" to profile.uid,
+            "keyVersion" to nextVersion,
+            "admins" to chat.admins.filterNot { it == profile.uid },
+            "updatedAt" to System.currentTimeMillis()
+        )
+        updates["keyVersions/${chat.keyVersion}/issuerUid"] = chat.keyIssuerUid.ifBlank { chat.ownerUid }
+        updates["keyVersions/${chat.keyVersion}/members"] = chat.encryptedKeys.mapValues { (_, pkg) ->
+            mapOf("ciphertext" to pkg.ciphertext, "iv" to pkg.iv)
+        }
+        updates["keyVersions/$nextVersion/issuerUid"] = profile.uid
+        updates["keyVersions/$nextVersion/members"] = nextPackages
+
+        database.getReference("chats/${chat.id}").updateChildren(updates).await()
+        chatKeys.remove("${chat.id}:${chat.keyVersion}")
+        return parseChat(database.getReference("chats/${chat.id}").get().await())
+            ?: error("Не удалось покинуть группу")
+    }
+
     suspend fun setGroupAdmin(
         profile: QuartaProfile,
         chat: ChatItem,
