@@ -17,7 +17,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -1771,8 +1770,7 @@ private fun ProfileEditorDialog(
                                 enabled = hasPlus,
                                 color = swatch,
                                 shape = CircleShape,
-                                border = if (profileColor.equals(hex, true)) BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface) else null,
-                                modifier = Modifier.size(31.dp)
+                                modifier = Modifier.size(if (profileColor.equals(hex, true)) 36.dp else 31.dp)
                             ) {}
                         }
                     }
