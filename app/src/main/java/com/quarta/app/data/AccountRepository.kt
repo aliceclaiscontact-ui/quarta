@@ -65,17 +65,19 @@ class AccountRepository(context: Context) {
     fun savedAccounts(): List<String> =
         prefs.getStringSet("usernames", emptySet()).orEmpty().toList().sorted()
 
-    fun currentSessionId(): String {
-        val existing = prefs.getString("device_session_id", null)
+    fun currentSessionId(uid: String): String {
+        val key = "device_session_$uid"
+        val existing = prefs.getString(key, null)
         if (!existing.isNullOrBlank()) return existing
         val created = UUID.randomUUID().toString()
-        prefs.edit().putString("device_session_id", created).apply()
+        prefs.edit().putString(key, created).apply()
         return created
     }
 
-    private fun rotateSessionId(): String {
+    private fun rotateSessionId(uid: String): String {
+        val key = "device_session_$uid"
         val created = UUID.randomUUID().toString()
-        prefs.edit().putString("device_session_id", created).apply()
+        prefs.edit().putString(key, created).apply()
         return created
     }
 
@@ -84,11 +86,11 @@ class AccountRepository(context: Context) {
         val auth = FirebaseAuth.getInstance(app)
         check(auth.currentUser?.uid == profile.uid) { "Сессия аккаунта изменилась" }
         val db = FirebaseDatabase.getInstance(app)
-        var sessionId = currentSessionId()
+        var sessionId = currentSessionId(profile.uid)
         var reference = db.getReference("sessions/${profile.uid}/$sessionId")
         var existing = reference.get().await()
         if (existing.child("revoked").getValue(Boolean::class.java) == true) {
-            sessionId = rotateSessionId()
+            sessionId = rotateSessionId(profile.uid)
             reference = db.getReference("sessions/${profile.uid}/$sessionId")
             existing = reference.get().await()
         }
@@ -129,7 +131,7 @@ class AccountRepository(context: Context) {
     }
 
     suspend fun revokeSession(profile: QuartaProfile, sessionId: String) {
-        require(sessionId != currentSessionId()) { "Нельзя завершить текущую сессию отсюда" }
+        require(sessionId != currentSessionId(profile.uid)) { "Нельзя завершить текущую сессию отсюда" }
         val reference = FirebaseDatabase.getInstance(firebaseApp(profile.nickname))
             .getReference("sessions/${profile.uid}/$sessionId")
         check(reference.get().await().exists()) { "Сессия уже не найдена" }
@@ -147,7 +149,7 @@ class AccountRepository(context: Context) {
         onError: (Throwable) -> Unit
     ): RealtimeListener {
         val reference = FirebaseDatabase.getInstance(firebaseApp(profile.nickname))
-            .getReference("sessions/${profile.uid}/${currentSessionId()}")
+            .getReference("sessions/${profile.uid}/${currentSessionId(profile.uid)}")
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 if (snapshot.child("revoked").getValue(Boolean::class.java) == true) onRevoked()
@@ -274,9 +276,10 @@ class AccountRepository(context: Context) {
             )
             database.getReference("users/$uid").setValue(profile.toFirebaseMap()).await()
 
-            // Persist local key material before the irreversible first-Owner claim.
+            // Persist local key material and session before the irreversible Owner claim.
             keyVault.store(uid, identity.privateKeyJwk)
             privateKeys[uid] = identity.privateKey
+            registerCurrentSession(profile)
 
             if (username == "quarta") {
                 check(claimOwner(database, uid)) {
@@ -285,12 +288,11 @@ class AccountRepository(context: Context) {
             }
 
             rememberAccount(username)
-            val ownerProfile = profile.copy(isOwner = username == "quarta")
-            registerCurrentSession(ownerProfile)
-            return ownerProfile
+            return profile.copy(isOwner = username == "quarta")
         } catch (error: Throwable) {
             keyVault.remove(uid)
             privateKeys.remove(uid)
+            runCatching { database.getReference("sessions/$uid/${currentSessionId(uid)}").removeValue().await() }
             runCatching { database.getReference("users/$uid").removeValue().await() }
             if (nicknameClaimed) runCatching { releaseNickname(database, username, uid) }
             runCatching { auth.currentUser?.delete()?.await() }
@@ -368,7 +370,7 @@ class AccountRepository(context: Context) {
         if (uid != null && removeSessionRecord) {
             runCatching {
                 FirebaseDatabase.getInstance(app)
-                    .getReference("sessions/$uid/${currentSessionId()}")
+                    .getReference("sessions/$uid/${currentSessionId(uid)}")
                     .removeValue().await()
             }
         }
