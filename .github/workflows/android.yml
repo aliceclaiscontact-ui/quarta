@@ -22,6 +22,9 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Build debug APK
+        env:
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_UPLOAD_PRESET: ${{ secrets.CLOUDINARY_UPLOAD_PRESET }}
         run: gradle :app:assembleDebug
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
