@@ -890,7 +890,7 @@ private fun ChatRoomScreen(
     var editDraft by remember { mutableStateOf("") }
     var showRoomInfo by remember { mutableStateOf(false) }
     var channelJoined by rememberSaveable(roomChat.id, profile.uid) {
-        mutableStateOf(roomChat.type != "channel" || roomChat.ownerUid == profile.uid || profile.uid in roomChat.participants)
+        mutableStateOf(roomChat.type != "channel" || roomChat.ownerUid == profile.uid || profile.uid in roomChat.memberUids || profile.uid in roomChat.participants)
     }
     var channelSubscribeLoading by remember { mutableStateOf(false) }
     val isChannelPublisher = roomChat.type == "channel" &&
@@ -974,7 +974,7 @@ private fun ChatRoomScreen(
                 roomChat = updated
                 channelJoined = updated.type != "channel" ||
                     updated.ownerUid == profile.uid ||
-                    profile.uid in updated.participants
+                    profile.uid in updated.memberUids || profile.uid in updated.participants
             },
             onError = { error = it.message ?: "Не удалось обновить данные беседы" }
         )
@@ -1408,7 +1408,10 @@ private fun RoomInfoDialog(
     LaunchedEffect(chat.admins) { adminUids = chat.admins }
     LaunchedEffect(chat.id, memberCount) {
         runCatching { repository.loadRoomMembers(chat) }
-            .onSuccess { members = it }
+            .onSuccess {
+                members = it
+                if (chat.type == "channel") memberCount = it.size
+            }
     }
     val subtitle = when (chat.type) {
         "favorites" -> "Личное пространство"
