@@ -228,6 +228,12 @@ private fun QuartaRoot() {
     }
 
     val activeProfile = profile!!
+    LaunchedEffect(activeProfile.uid) {
+        while (true) {
+            runCatching { repository.touchCurrentSession(activeProfile) }
+            delay(60_000L)
+        }
+    }
     DisposableEffect(activeProfile.uid, activeProfile.nickname) {
         val listener = repository.observeCurrentSessionRevocation(
             profile = activeProfile,
