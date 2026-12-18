@@ -275,7 +275,8 @@ class ChatRepository(
     }
 
     suspend fun loadRoomMembers(chat: ChatItem): List<UserSearchResult> {
-        return chat.participants.mapNotNull { uid ->
+        val memberIds = chat.memberUids.ifEmpty { chat.participants.toSet() }
+        return memberIds.mapNotNull { uid ->
             val snapshot = database.getReference("publicProfiles/$uid").get().await()
             if (!snapshot.exists()) return@mapNotNull null
             UserSearchResult(
@@ -654,6 +655,7 @@ class ChatRepository(
         val nextPackages = wrapKeyForParticipants(profile, participants, nextKey)
         val updates = mutableMapOf<String, Any>(
             "participants" to participants,
+            "members" to memberMap(participants),
             "encryptedKeys" to nextPackages,
             "keyIssuerUid" to profile.uid,
             "keyVersion" to nextVersion,
@@ -667,6 +669,7 @@ class ChatRepository(
         updates["keyVersions/$nextVersion/members"] = nextPackages
 
         database.getReference("chats/${chat.id}").updateChildren(updates).await()
+        syncChatMemberIndexes(chat.id, chat.participants, participants)
         chatKeys.remove("${chat.id}:${chat.keyVersion}")
         return parseChat(database.getReference("chats/${chat.id}").get().await())
             ?: error("Не удалось обновить состав группы")
@@ -691,6 +694,7 @@ class ChatRepository(
         val nextPackages = wrapKeyForParticipants(profile, remaining, nextKey)
         val updates = mutableMapOf<String, Any>(
             "participants" to remaining,
+            "members" to memberMap(remaining),
             "encryptedKeys" to nextPackages,
             "keyIssuerUid" to profile.uid,
             "keyVersion" to nextVersion,
@@ -704,6 +708,7 @@ class ChatRepository(
         updates["keyVersions/$nextVersion/members"] = nextPackages
 
         database.getReference("chats/${chat.id}").updateChildren(updates).await()
+        syncChatMemberIndexes(chat.id, chat.participants, remaining)
         chatKeys.remove("${chat.id}:${chat.keyVersion}")
         return parseChat(database.getReference("chats/${chat.id}").get().await())
             ?: error("Не удалось удалить участника")
@@ -723,6 +728,7 @@ class ChatRepository(
         val nextPackages = wrapKeyForParticipants(profile, remaining, nextKey)
         val updates = mutableMapOf<String, Any>(
             "participants" to remaining,
+            "members" to memberMap(remaining),
             "encryptedKeys" to nextPackages,
             "keyIssuerUid" to profile.uid,
             "keyVersion" to nextVersion,
@@ -737,6 +743,7 @@ class ChatRepository(
         updates["keyVersions/$nextVersion/members"] = nextPackages
 
         database.getReference("chats/${chat.id}").updateChildren(updates).await()
+        syncChatMemberIndexes(chat.id, chat.participants, remaining)
         chatKeys.remove("${chat.id}:${chat.keyVersion}")
         return parseChat(database.getReference("chats/${chat.id}").get().await())
             ?: error("Не удалось покинуть группу")
@@ -1003,7 +1010,14 @@ class ChatRepository(
                     issuerUid = versionSnapshot.child("issuerUid").getValue(String::class.java).orEmpty(),
                     members = members
                 )
-            }.toMap()
+            }.toMap(),
+            memberUids = snapshot.child("members").children
+                .filter { it.getValue(Boolean::class.java) == true }
+                .mapNotNull { it.key }
+                .toSet()
+                .ifEmpty {
+                    snapshot.child("participants").children.mapNotNull { it.getValue(String::class.java) }.toSet()
+                }
         )
     }
 
