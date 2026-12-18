@@ -118,7 +118,9 @@ class ChatRepository(
 
     private suspend fun publishChannelIndex(chat: ChatItem) {
         require(chat.type == "channel")
-        database.getReference("publicChannels/${chat.id}").setValue(
+        val subscriberCount = database.getReference("channelSubscriptions/${chat.id}")
+            .get().await().children.count { it.getValue(Boolean::class.java) == true }
+        database.getReference("publicChannels/${chat.id}").updateChildren(
             mapOf(
                 "id" to chat.id,
                 "type" to "channel",
@@ -128,8 +130,7 @@ class ChatRepository(
                 "nicknameLower" to chat.nicknameLower,
                 "ownerUid" to chat.ownerUid,
                 "verified" to chat.isVerified,
-                "participantCount" to chat.participants.size,
-                "createdAt" to System.currentTimeMillis(),
+                "subscriberCount" to subscriberCount,
                 "updatedAt" to chat.updatedAt
             )
         ).await()
@@ -275,7 +276,13 @@ class ChatRepository(
     }
 
     suspend fun loadRoomMembers(chat: ChatItem): List<UserSearchResult> {
-        val memberIds = chat.memberUids.ifEmpty { chat.participants.toSet() }
+        val memberIds = if (chat.type == "channel") {
+            database.getReference("channelSubscriptions/${chat.id}").get().await()
+                .children.filter { it.getValue(Boolean::class.java) == true }
+                .mapNotNull { it.key }
+        } else {
+            chat.memberUids.ifEmpty { chat.participants.toSet() }.toList()
+        }
         return memberIds.mapNotNull { uid ->
             val snapshot = database.getReference("publicProfiles/$uid").get().await()
             if (!snapshot.exists()) return@mapNotNull null
@@ -384,9 +391,9 @@ class ChatRepository(
         if (profile.subscription == "free" && !profile.isOwner) {
             check(countJoinedRooms(profile.uid) < 100) { "Достигнут лимит в 100 групп и каналов" }
         }
-        val previous = chat.participants
-        val current = updateParticipantsTransaction(chat.id, profile.uid, add = true)
-        syncChatMemberIndexes(chat.id, previous, current)
+        database.getReference("chats/${chat.id}/members/${profile.uid}").setValue(true).await()
+        database.getReference("channelSubscriptions/${chat.id}/${profile.uid}").setValue(true).await()
+        database.getReference("chatMembers/${profile.uid}/${chat.id}").setValue(true).await()
         val updated = parseChat(database.getReference("chats/${chat.id}").get().await())
             ?: error("Не удалось подписаться на канал")
         publishChannelIndex(updated)
@@ -396,9 +403,9 @@ class ChatRepository(
     suspend fun unsubscribeFromChannel(profile: QuartaProfile, chat: ChatItem): ChatItem {
         require(chat.type == "channel") { "Это не канал" }
         check(chat.ownerUid != profile.uid) { "Владелец не может отписаться от своего канала" }
-        val previous = chat.participants
-        val current = updateParticipantsTransaction(chat.id, profile.uid, add = false)
-        syncChatMemberIndexes(chat.id, previous, current)
+        database.getReference("chats/${chat.id}/members/${profile.uid}").removeValue().await()
+        database.getReference("channelSubscriptions/${chat.id}/${profile.uid}").removeValue().await()
+        database.getReference("chatMembers/${profile.uid}/${chat.id}").removeValue().await()
         val updated = parseChat(database.getReference("chats/${chat.id}").get().await())
             ?: error("Не удалось отписаться от канала")
         publishChannelIndex(updated)
@@ -416,34 +423,6 @@ class ChatRepository(
         }
     }
 
-    private suspend fun updateParticipantsTransaction(chatId: String, uid: String, add: Boolean): List<String> =
-        suspendCancellableCoroutine { continuation ->
-            database.getReference("chats/$chatId").runTransaction(
-                object : Transaction.Handler {
-                    override fun doTransaction(currentData: MutableData): Transaction.Result {
-                        val participants = currentData.child("participants").children
-                            .mapNotNull { it.getValue(String::class.java) }
-                            .toMutableList()
-                        if (add && uid !in participants) participants.add(uid)
-                        if (!add) participants.removeAll { it == uid }
-                        currentData.child("participants").value = participants
-                        currentData.child("members").value = memberMap(participants)
-                        currentData.child("updatedAt").value = System.currentTimeMillis()
-                        return Transaction.success(currentData)
-                    }
-                    override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
-                        if (!continuation.isActive) return
-                        when {
-                            error != null -> continuation.resumeWith(Result.failure(error.toException()))
-                            !committed -> continuation.resumeWith(Result.failure(IllegalStateException("Не удалось обновить подписку")))
-                            else -> continuation.resume(snapshot?.child("participants")?.children
-                                ?.mapNotNull { it.getValue(String::class.java) }.orEmpty())
-                        }
-                    }
-                },
-                false
-            )
-        }
 
     suspend fun openDirectChat(profile: QuartaProfile, targetUid: String): ChatItem {
         require(targetUid != profile.uid) { "Нельзя создать личный чат с самим собой" }
@@ -575,6 +554,7 @@ class ChatRepository(
                     "updatedAt" to now
                 )
             ).await()
+            database.getReference("channelSubscriptions/$chatId/${profile.uid}").setValue(true).await()
         } catch (error: Throwable) {
             runCatching { releaseChannelNickname(nicknameLower, chatId) }
             throw error
