@@ -108,6 +108,23 @@ class ChatRepository(
         ).await()
     }
 
+    fun observeChat(
+        chatId: String,
+        onChanged: (ChatItem) -> Unit,
+        onError: (Throwable) -> Unit
+    ): RealtimeListener {
+        val reference = database.getReference("chats/$chatId")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val chat = parseChat(snapshot)
+                if (chat != null) onChanged(chat)
+            }
+            override fun onCancelled(error: DatabaseError) = onError(error.toException())
+        }
+        reference.addValueEventListener(listener)
+        return RealtimeListener(reference, listener)
+    }
+
     fun observeChats(
         uid: String,
         onChanged: (List<ChatItem>) -> Unit,
