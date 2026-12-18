@@ -1580,7 +1580,7 @@ private fun displayNameForUri(context: Context, uri: Uri): String =
             ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
     }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Файл"
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun MediaAttachmentPickerSheet(onDismiss: () -> Unit, onSelected: (String) -> Unit) {
     val context = LocalContext.current
