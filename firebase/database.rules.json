@@ -1,0 +1,135 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "users": {
+      "$uid": {
+        ".read": "auth !== null && auth.uid === $uid",
+        ".write": "auth !== null && auth.uid === $uid"
+      }
+    },
+    "publicProfiles": {
+      ".read": "auth !== null",
+      "$uid": {
+        ".write": "auth !== null && auth.uid === $uid"
+      }
+    },
+    "nicknames": {
+      "$nickname": {
+        ".read": "auth !== null",
+        ".write": "auth !== null && ((!data.exists() && newData.child('uid').val() === auth.uid) || (data.child('uid').val() === auth.uid && (!newData.exists() || newData.child('uid').val() === auth.uid)))"
+      }
+    },
+    "channelNicknames": {
+      "$nickname": {
+        ".read": "auth !== null",
+        ".write": "auth !== null && (( !data.exists() && root.child('chats').child(newData.child('chatId').val()).child('type').val() === 'channel' && root.child('chats').child(newData.child('chatId').val()).child('ownerUid').val() === auth.uid && root.child('chats').child(newData.child('chatId').val()).child('nicknameLower').val() === $nickname) || (data.child('chatId').exists() && root.child('chats').child(data.child('chatId').val()).child('ownerUid').val() === auth.uid && (!newData.exists() || newData.child('chatId').val() === data.child('chatId').val())))"
+      }
+    },
+    "publicChannels": {
+      ".read": "auth !== null",
+      "$chatId": {
+        ".write": "auth !== null && root.child('chats').child($chatId).child('ownerUid').val() === auth.uid"
+      }
+    },
+    "chatMembers": {
+      "$uid": {
+        ".read": "auth !== null && auth.uid === $uid",
+        "$chatId": {
+          ".write": "auth !== null && ((newData.val() === true && root.child('chats').child($chatId).child('members').child($uid).val() === true && (auth.uid === $uid || root.child('chats').child($chatId).child('ownerUid').val() === auth.uid)) || (!newData.exists() && (auth.uid === $uid || root.child('chats').child($chatId).child('ownerUid').val() === auth.uid)))",
+          ".validate": "newData.val() === true"
+        }
+      }
+    },
+    "channelSubscriptions": {
+      "$chatId": {
+        ".read": "auth !== null",
+        "$uid": {
+          ".write": "auth !== null && auth.uid === $uid && root.child('chats').child($chatId).child('type').val() === 'channel' && ((newData.val() === true && root.child('chats').child($chatId).child('members').child($uid).val() === true) || (!newData.exists() && data.val() === true))",
+          ".validate": "newData.val() === true"
+        }
+      }
+    },
+    "sessions": {
+      "$uid": {
+        ".read": "auth !== null && auth.uid === $uid",
+        ".write": "auth !== null && auth.uid === $uid"
+      }
+    },
+    "system": {
+      "ownerUid": {
+        ".read": "auth !== null",
+        ".write": "auth !== null && auth.token.email === 'quarta@quarta-app.com' && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && newData.val() === auth.uid))"
+      }
+    },
+    "chats": {
+      "$chatId": {
+        ".read": "auth !== null && (data.child('type').val() === 'channel' || data.child('members').child(auth.uid).val() === true || data.child('participants').val().contains(auth.uid))",
+        ".write": "auth !== null && ((!data.exists() && newData.child('ownerUid').val() === auth.uid && newData.child('members').child(auth.uid).val() === true) || data.child('ownerUid').val() === auth.uid)",
+        "members": {
+          "$memberUid": {
+            ".write": "auth !== null && ((auth.uid === $memberUid && root.child('chats').child($chatId).child('type').val() === 'channel' && ((newData.val() === true && !data.exists()) || (!newData.exists() && data.val() === true))) || (auth.uid === $memberUid && root.child('chats').child($chatId).child('type').val() === 'group' && !newData.exists() && data.val() === true))",
+            ".validate": "newData.val() === true"
+          }
+        },
+        "participants": {
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && data.val().contains(auth.uid) && !newData.val().contains(auth.uid) && newData.val().size() === data.val().size() - 1"
+        },
+        "admins": {
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && data.val().contains(auth.uid) && !newData.val().contains(auth.uid)"
+        },
+        "encryptedKeys": {
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.parent().child('keyVersion').val() === data.parent().child('keyVersion').val() + 1 && newData.parent().child('members').child(auth.uid).val() !== true"
+        },
+        "keyIssuerUid": {
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.val() === auth.uid && newData.parent().child('members').child(auth.uid).val() !== true"
+        },
+        "keyVersion": {
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.val() === data.val() + 1 && newData.parent().child('members').child(auth.uid).val() !== true"
+        },
+        "keyVersions": {
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && newData.parent().child('keyVersion').val() === data.parent().child('keyVersion').val() + 1 && newData.parent().child('members').child(auth.uid).val() !== true"
+        },
+        "updatedAt": {
+          ".write": "auth !== null && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
+          ".validate": "newData.isNumber()"
+        },
+        "deletedFor": {
+          "$uid": {
+            ".write": "auth !== null && auth.uid === $uid && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true"
+          }
+        }
+      }
+    },
+    "messages": {
+      "$chatId": {
+        ".read": "auth !== null && (root.child('chats').child($chatId).child('type').val() === 'channel' || root.child('chats').child($chatId).child('members').child(auth.uid).val() === true)",
+        "$messageId": {
+          ".write": "auth !== null && ((root.child('chats').child($chatId).child('type').val() === 'channel' && root.child('chats').child($chatId).child('admins').val().contains(auth.uid) && (data.exists() ? (!newData.exists() || newData.child('senderUid').val() === data.child('senderUid').val()) : newData.child('senderUid').val() === auth.uid)) || (root.child('chats').child($chatId).child('type').val() !== 'channel' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && (data.exists() ? (data.child('senderUid').val() === auth.uid && (!newData.exists() || newData.child('senderUid').val() === auth.uid)) : newData.child('senderUid').val() === auth.uid)))",
+          ".validate": "!newData.exists() || (newData.child('id').isString() && newData.child('senderUid').isString() && newData.child('createdAt').isNumber())",
+          "readBy": {
+            "$uid": {
+              ".write": "auth !== null && auth.uid === $uid && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
+              ".validate": "newData.val() === true"
+            }
+          },
+          "reactions": {
+            "$uid": {
+              ".write": "auth !== null && auth.uid === $uid && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
+              ".validate": "newData.val() === '❤️' || newData.val() === '💜' || newData.val() === '🔥' || newData.val() === '😂' || newData.val() === '👍' || newData.val() === '😮'"
+            }
+          }
+        }
+      }
+    },
+    "typing": {
+      "$chatId": {
+        ".read": "auth !== null && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
+        "$uid": {
+          ".write": "auth !== null && auth.uid === $uid && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
+          ".validate": "newData.isNumber()"
+        }
+      }
+    }
+  }
+}
