@@ -864,6 +864,12 @@ private fun ChatRoomScreen(
     var deletingMessage by remember(chat.id) { mutableStateOf<ChatMessage?>(null) }
     var editDraft by remember { mutableStateOf("") }
     var showRoomInfo by remember { mutableStateOf(false) }
+    var channelJoined by rememberSaveable(chat.id, profile.uid) {
+        mutableStateOf(chat.type != "channel" || chat.ownerUid == profile.uid || profile.uid in chat.participants)
+    }
+    var channelSubscribeLoading by remember { mutableStateOf(false) }
+    val isChannelPublisher = chat.type == "channel" &&
+        (chat.ownerUid == profile.uid || profile.uid in chat.admins)
     val messageListState = rememberLazyListState()
     val wallpaperPrefs = remember {
         context.getSharedPreferences("quarta_chat_appearance", android.content.Context.MODE_PRIVATE)
@@ -973,8 +979,8 @@ private fun ChatRoomScreen(
                 Text(
                     if (someoneTyping) "Печатает…" else when (chat.type) {
                         "favorites" -> "Только вы"
-                        "group" -> "${chat.participants.size} участника"
-                        "channel" -> "Канал"
+                        "group" -> "${chat.participants.size} участника · E2EE"
+                        "channel" -> "@${chat.nickname} · ${chat.participants.size} подписч."
                         else -> "Сквозное шифрование"
                     },
                     color = if (someoneTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1000,7 +1006,7 @@ private fun ChatRoomScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(decrypted, key = { it.message.id }) { item ->
-                    val own = item.message.senderUid == profile.uid
+                    val own = chat.type != "channel" && item.message.senderUid == profile.uid
                     val quotedText = item.message.replyTo?.let { id ->
                         decrypted.firstOrNull { it.message.id == id }?.text
                     }
@@ -1100,38 +1106,117 @@ private fun ChatRoomScreen(
             }
         }
 
-        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), tonalElevation = 2.dp) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
-                replyingTo?.let { reply ->
-                    val preview = decrypted.firstOrNull { it.message.id == reply.id }?.text.orEmpty().take(110)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Ответ на сообщение", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Text(preview, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
-                        }
-                        IconButton(onClick = { replyingTo = null }) {
-                            Icon(Icons.Outlined.Close, "Отменить ответ")
-                        }
+        if (chat.type == "channel" && !channelJoined) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                tonalElevation = 2.dp
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Публичный канал",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Подпишитесь, чтобы канал появился в ваших чатах и вы могли ставить реакции.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = {
+                            if (!channelSubscribeLoading) {
+                                channelSubscribeLoading = true
+                                scope.launch {
+                                    runCatching { repository.subscribeToChannel(profile, chat) }
+                                        .onSuccess {
+                                            channelJoined = true
+                                            Toast.makeText(context, "Вы подписались на @${chat.nickname}", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure {
+                                            Toast.makeText(context, it.message ?: "Не удалось подписаться", Toast.LENGTH_LONG).show()
+                                        }
+                                    channelSubscribeLoading = false
+                                }
+                            }
+                        },
+                        enabled = !channelSubscribeLoading,
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Icon(Icons.Outlined.Campaign, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (channelSubscribeLoading) "Подписываемся…" else "Подписаться")
                     }
                 }
-                Row(verticalAlignment = Alignment.Bottom) {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { handleDraftChange(it) },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text("Сообщение…") },
-                        shape = RoundedCornerShape(22.dp),
-                        maxLines = 5,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { sendCurrentDraft() })
-                    )
+            }
+        } else if (chat.type == "channel" && !isChannelPublisher) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                tonalElevation = 2.dp
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Outlined.NotificationsActive, null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
-                    FilledIconButton(
-                        onClick = { sendCurrentDraft() },
-                        enabled = draft.isNotBlank() && !sending,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(Icons.Outlined.Send, "Отправить")
+                    Text("Вы подписаны · Публиковать могут администраторы", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                runCatching { repository.unsubscribeFromChannel(profile, chat) }
+                                    .onSuccess {
+                                        channelJoined = false
+                                        Toast.makeText(context, "Вы отписались от канала", Toast.LENGTH_SHORT).show()
+                                        onBack()
+                                    }
+                                    .onFailure {
+                                        Toast.makeText(context, it.message ?: "Не удалось отписаться", Toast.LENGTH_LONG).show()
+                                    }
+                            }
+                        }
+                    ) { Text("Выйти") }
+                }
+            }
+        } else {
+            Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), tonalElevation = 2.dp) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    replyingTo?.let { reply ->
+                        val preview = decrypted.firstOrNull { it.message.id == reply.id }?.text.orEmpty().take(110)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Ответ на сообщение", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(preview, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
+                            }
+                            IconButton(onClick = { replyingTo = null }) {
+                                Icon(Icons.Outlined.Close, "Отменить ответ")
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        OutlinedTextField(
+                            value = draft,
+                            onValueChange = { handleDraftChange(it) },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text(if (chat.type == "channel") "Новая публикация…" else "Сообщение…") },
+                            shape = RoundedCornerShape(22.dp),
+                            maxLines = 5,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { sendCurrentDraft() })
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        FilledIconButton(
+                            onClick = { sendCurrentDraft() },
+                            enabled = draft.isNotBlank() && !sending,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Send, if (chat.type == "channel") "Опубликовать" else "Отправить")
+                        }
                     }
                 }
             }
@@ -1141,7 +1226,7 @@ private fun ChatRoomScreen(
     selectedActionMessage?.let { selected ->
         AlertDialog(
             onDismissRequest = { selectedActionMessage = null },
-            title = { Text(if (selected.message.senderUid == profile.uid) "Ваше сообщение" else "Сообщение") },
+            title = { Text(if (selected.message.senderUid == profile.uid) "Ваше сообщение" else if (chat.type == "channel") "Публикация канала" else "Сообщение") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(selected.text, color = MaterialTheme.colorScheme.onSurface, maxLines = 4)
@@ -1170,7 +1255,9 @@ private fun ChatRoomScreen(
                         replyingTo = selected.message
                         selectedActionMessage = null
                     }) { Text("Ответить") }
-                    if (selected.message.senderUid == profile.uid) {
+                    if (selected.message.senderUid == profile.uid ||
+                        (chat.type == "channel" && (chat.ownerUid == profile.uid || profile.uid in chat.admins))
+                    ) {
                         TextButton(onClick = {
                             editDraft = selected.text
                             editingMessage = selected
