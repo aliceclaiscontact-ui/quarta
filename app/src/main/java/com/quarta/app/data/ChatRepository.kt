@@ -57,7 +57,19 @@ data class ChatMessage(
     val editedAt: Long? = null,
     val readBy: List<String> = emptyList(),
     val replyTo: String? = null,
-    val reactions: Map<String, String> = emptyMap()
+    val reactions: Map<String, String> = emptyMap(),
+    val attachment: ChatAttachment? = null
+)
+
+data class ChatAttachment(
+    val type: String,
+    val url: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val durationMs: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0
 )
 
 data class DecryptedMessage(val message: ChatMessage, val text: String)
@@ -808,6 +820,78 @@ class ChatRepository(
     }
 
 
+    suspend fun sendAttachment(
+        profile: QuartaProfile,
+        chat: ChatItem,
+        attachment: ChatAttachment,
+        caption: String = "",
+        replyTo: String? = null
+    ): ChatMessage {
+        check(attachment.url.startsWith("https://")) { "Ссылка на вложение должна использовать HTTPS" }
+        check(attachment.type in setOf("photo", "video", "music", "file")) { "Неизвестный тип вложения" }
+        check(chat.participants.contains(profile.uid) || chat.ownerUid == profile.uid) {
+            "Вы не состоите в этой беседе"
+        }
+        val isChannel = chat.type == "channel"
+        if (isChannel) {
+            check(chat.ownerUid == profile.uid || chat.admins.contains(profile.uid)) {
+                "Публиковать в канале могут только администраторы"
+            }
+        }
+
+        val text = caption.trim()
+        require(text.length <= 16_000) { "Подпись слишком длинная" }
+        val now = System.currentTimeMillis()
+        val messageId = "msg_${now}_${UUID.randomUUID().toString().take(6)}"
+        val encrypted = if (!isChannel && text.isNotBlank()) {
+            E2eeCrypto.encryptMessage(chatKey(profile, chat), text)
+        } else null
+        val message = ChatMessage(
+            id = messageId,
+            senderUid = profile.uid,
+            ciphertext = encrypted?.ciphertext.orEmpty(),
+            iv = encrypted?.iv.orEmpty(),
+            publicText = if (isChannel) text else "",
+            keyVersion = chat.keyVersion,
+            createdAt = now,
+            readBy = listOf(profile.uid),
+            replyTo = replyTo,
+            attachment = attachment
+        )
+        val values = mutableMapOf<String, Any?>(
+            "id" to message.id,
+            "chatId" to chat.id,
+            "senderUid" to message.senderUid,
+            "authorAsChannel" to isChannel,
+            "createdAt" to message.createdAt,
+            "keyVersion" to message.keyVersion,
+            "editedAt" to null,
+            "readBy" to memberMap(message.readBy),
+            "replyTo" to message.replyTo,
+            "attachment" to mapOf(
+                "type" to attachment.type,
+                "url" to attachment.url,
+                "fileName" to attachment.fileName,
+                "mimeType" to attachment.mimeType,
+                "sizeBytes" to attachment.sizeBytes,
+                "durationMs" to attachment.durationMs,
+                "width" to attachment.width,
+                "height" to attachment.height
+            )
+        )
+        if (isChannel) {
+            if (text.isNotBlank()) values["publicText"] = text
+        } else if (encrypted != null) {
+            values["ciphertext"] = encrypted.ciphertext
+            values["iv"] = encrypted.iv
+        }
+        database.getReference("messages/${chat.id}/$messageId").setValue(values).await()
+        database.getReference("chats/${chat.id}").updateChildren(
+            mapOf("updatedAt" to now, "deletedFor" to emptyMap<String, Any>())
+        ).await()
+        return message
+    }
+
     suspend fun editMessage(
         profile: QuartaProfile,
         chat: ChatItem,
@@ -883,14 +967,17 @@ class ChatRepository(
                 )
             }
         }
-        val key = chatKey(profile, chat)
         return messages.map { message ->
-            val text = runCatching {
-                val versionKey = chatKey(profile, chat, message.keyVersion)
-                E2eeCrypto.decryptMessage(versionKey, message.ciphertext, message.iv)
-            }.getOrElse {
-                if (message.keyVersion > chat.keyVersion) "Ключ этой версии группы недоступен"
-                else "Не удалось расшифровать сообщение"
+            val text = if (message.ciphertext.isBlank()) {
+                message.publicText
+            } else {
+                runCatching {
+                    val versionKey = chatKey(profile, chat, message.keyVersion)
+                    E2eeCrypto.decryptMessage(versionKey, message.ciphertext, message.iv)
+                }.getOrElse {
+                    if (message.keyVersion > chat.keyVersion) "Ключ этой версии группы недоступен"
+                    else "Не удалось расшифровать сообщение"
+                }
             }
             DecryptedMessage(message, text)
         }
@@ -1014,7 +1101,24 @@ class ChatRepository(
         val ciphertext = snapshot.child("ciphertext").getValue(String::class.java).orEmpty()
         val iv = snapshot.child("iv").getValue(String::class.java).orEmpty()
         val publicText = snapshot.child("publicText").getValue(String::class.java).orEmpty()
-        if (ciphertext.isBlank() && publicText.isBlank()) return null
+        val attachmentSnapshot = snapshot.child("attachment")
+        val attachment = if (attachmentSnapshot.exists()) {
+            val url = attachmentSnapshot.child("url").getValue(String::class.java).orEmpty()
+            val type = attachmentSnapshot.child("type").getValue(String::class.java).orEmpty()
+            if (url.startsWith("https://") && type in setOf("photo", "video", "music", "file")) {
+                ChatAttachment(
+                    type = type,
+                    url = url,
+                    fileName = attachmentSnapshot.child("fileName").getValue(String::class.java).orEmpty(),
+                    mimeType = attachmentSnapshot.child("mimeType").getValue(String::class.java).orEmpty(),
+                    sizeBytes = attachmentSnapshot.child("sizeBytes").getValue(Long::class.java) ?: 0L,
+                    durationMs = attachmentSnapshot.child("durationMs").getValue(Long::class.java) ?: 0L,
+                    width = attachmentSnapshot.child("width").getValue(Int::class.java) ?: 0,
+                    height = attachmentSnapshot.child("height").getValue(Int::class.java) ?: 0
+                )
+            } else null
+        } else null
+        if (ciphertext.isBlank() && publicText.isBlank() && attachment == null) return null
         return ChatMessage(
             id = id,
             senderUid = senderUid,
@@ -1038,7 +1142,8 @@ class ChatRepository(
                 val uid = child.key
                 val emoji = child.getValue(String::class.java)
                 if (uid != null && emoji != null) uid to emoji else null
-            }.toMap()
+            }.toMap(),
+            attachment = attachment
         )
     }
 }
