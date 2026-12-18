@@ -82,6 +82,7 @@ class AccountRepository(context: Context) {
 
     suspend fun signIn(rawUsername: String, password: String): QuartaProfile {
         val username = validateUsername(rawUsername)
+        check(savedAccounts().contains(username) || savedAccounts().size < 5) { "Можно сохранить не более пяти аккаунтов на устройстве" }
         require(password.isNotBlank()) { "Введите пароль" }
         val app = firebaseApp(username)
         val auth = FirebaseAuth.getInstance(app)
@@ -98,6 +99,7 @@ class AccountRepository(context: Context) {
         lastName: String
     ): QuartaProfile {
         val username = validateUsername(rawUsername)
+        check(savedAccounts().size < 5) { "Можно сохранить не более пяти аккаунтов на устройстве" }
         require(password.length >= 6) { "Пароль должен содержать не менее 6 символов" }
         require(firstName.isNotBlank()) { "Укажите имя" }
         val app = firebaseApp(username)
