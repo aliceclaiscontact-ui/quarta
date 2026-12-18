@@ -118,8 +118,6 @@ class ChatRepository(
 
     private suspend fun publishChannelIndex(chat: ChatItem) {
         require(chat.type == "channel")
-        val subscriberCount = database.getReference("channelSubscriptions/${chat.id}")
-            .get().await().children.count { it.getValue(Boolean::class.java) == true }
         database.getReference("publicChannels/${chat.id}").updateChildren(
             mapOf(
                 "id" to chat.id,
@@ -130,7 +128,6 @@ class ChatRepository(
                 "nicknameLower" to chat.nicknameLower,
                 "ownerUid" to chat.ownerUid,
                 "verified" to chat.isVerified,
-                "subscriberCount" to subscriberCount,
                 "updatedAt" to chat.updatedAt
             )
         ).await()
@@ -396,7 +393,6 @@ class ChatRepository(
         database.getReference("chatMembers/${profile.uid}/${chat.id}").setValue(true).await()
         val updated = parseChat(database.getReference("chats/${chat.id}").get().await())
             ?: error("Не удалось подписаться на канал")
-        publishChannelIndex(updated)
         return updated
     }
 
