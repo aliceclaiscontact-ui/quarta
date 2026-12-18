@@ -388,7 +388,7 @@ class AccountRepository(context: Context) {
             val auth = FirebaseAuth.getInstance(app)
             val uid = auth.currentUser?.uid
             if (uid != null) runCatching {
-                FirebaseDatabase.getInstance(app).getReference("sessions/$uid/${currentSessionId()}").removeValue().await()
+                FirebaseDatabase.getInstance(app).getReference("sessions/$uid/${currentSessionId(uid)}").removeValue().await()
             }
             runCatching { auth.signOut() }
             if (uid != null) {
