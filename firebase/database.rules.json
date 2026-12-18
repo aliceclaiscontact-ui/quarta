@@ -73,7 +73,7 @@
           }
         },
         "participants": {
-          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && data.val().contains(auth.uid) && !newData.val().contains(auth.uid) && newData.val().size() === data.val().size() - 1"
+          ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && data.parent().child('members').child(auth.uid).val() === true && !newData.parent().child('members').child(auth.uid).exists()"
         },
         "admins": {
           ".write": "auth !== null && root.child('chats').child($chatId).child('type').val() === 'group' && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true && data.val().contains(auth.uid) && !newData.val().contains(auth.uid)"
