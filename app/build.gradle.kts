@@ -6,7 +6,9 @@ plugins {
 
 val cloudinaryCloudName = providers.gradleProperty("CLOUDINARY_CLOUD_NAME")
     .orElse(providers.environmentVariable("CLOUDINARY_CLOUD_NAME"))
-    .getOrElse("")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .getOrElse("zh45brf2")
 val cloudinaryUploadPreset = providers.gradleProperty("CLOUDINARY_UPLOAD_PRESET")
     .orElse(providers.environmentVariable("CLOUDINARY_UPLOAD_PRESET"))
     .getOrElse("quartamedia")
