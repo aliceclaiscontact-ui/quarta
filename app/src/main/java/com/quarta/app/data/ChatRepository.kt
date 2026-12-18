@@ -181,6 +181,23 @@ class ChatRepository(
         return if (chat.type == "channel") "Канал" else "Группа"
     }
 
+    suspend fun loadRoomMembers(chat: ChatItem): List<UserSearchResult> {
+        return chat.participants.mapNotNull { uid ->
+            val snapshot = database.getReference("users/$uid").get().await()
+            if (!snapshot.exists()) return@mapNotNull null
+            UserSearchResult(
+                uid = uid,
+                nickname = snapshot.child("nickname").getValue(String::class.java).orEmpty(),
+                firstName = snapshot.child("firstName").getValue(String::class.java).orEmpty(),
+                lastName = snapshot.child("lastName").getValue(String::class.java).orEmpty(),
+                bio = snapshot.child("bio").getValue(String::class.java).orEmpty(),
+                profileColor = snapshot.child("profileColor").getValue(String::class.java) ?: "#487898",
+                verified = snapshot.child("verified").getValue(Boolean::class.java) == true ||
+                    snapshot.child("subscription").getValue(String::class.java) == "owner"
+            )
+        }
+    }
+
     suspend fun loadOwnedChannels(profile: QuartaProfile): List<ChatItem> {
         val snapshot = database.getReference("chats").get().await()
         return snapshot.children.mapNotNull(::parseChat)
