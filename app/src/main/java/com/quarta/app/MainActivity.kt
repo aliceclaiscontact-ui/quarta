@@ -1248,6 +1248,11 @@ private fun RoomInfoDialog(
 ) {
     var showAddMembers by remember { mutableStateOf(false) }
     var memberCount by remember(chat.id) { mutableStateOf(chat.participants.size) }
+    var members by remember(chat.id) { mutableStateOf(emptyList<UserSearchResult>()) }
+    LaunchedEffect(chat.id, memberCount) {
+        runCatching { repository.loadRoomMembers(chat) }
+            .onSuccess { members = it }
+    }
     val subtitle = when (chat.type) {
         "favorites" -> "Личное пространство"
         "direct" -> "Личная переписка"
@@ -1291,6 +1296,55 @@ private fun RoomInfoDialog(
                     ProfileField("Владелец", if (chat.ownerUid == profile.uid) "Вы" else chat.ownerUid.ifBlank { "Не указан" })
                     ProfileField("Администраторы", chat.admins.size.toString())
                     ProfileField("Шифрование", "Отдельный ключ для каждого участника")
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (chat.type == "channel") "Подписчики" else "Участники группы",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                    members.forEach { member ->
+                        val memberIsOwner = member.uid == chat.ownerUid
+                        val memberIsAdmin = member.uid in chat.admins
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val avatarColor = runCatching { Color(AndroidColor.parseColor(member.profileColor)) }
+                                .getOrDefault(MaterialTheme.colorScheme.primaryContainer)
+                            Box(
+                                Modifier.size(34.dp).clip(CircleShape).background(avatarColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    member.firstName.firstOrNull()?.uppercase() ?: "Q",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                            Spacer(Modifier.width(9.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(member.displayName, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text("@${member.nickname}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
+                            }
+                            if (memberIsOwner || memberIsAdmin) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(99.dp)
+                                ) {
+                                    Text(
+                                        if (memberIsOwner) "Владелец" else "Админ",
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        fontSize = 9.sp,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else if (chat.type == "direct") {
                     ProfileField("Шифрование", "ECDH P-256 + AES-256-GCM")
                 } else {
