@@ -1515,6 +1515,7 @@ private fun SearchScreen(
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<UserSearchResult>()) }
+    var channels by remember { mutableStateOf(emptyList<ChatItem>()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var contactUids by remember { mutableStateOf(emptySet<String>()) }
@@ -1529,13 +1530,20 @@ private fun SearchScreen(
         val term = query.trim()
         if (term.length < 2) {
             results = emptyList()
+            channels = emptyList()
             error = null
         } else {
             delay(300)
             loading = true
-            runCatching { repository.searchUsers(term, profile.uid) }
-                .onSuccess { results = it }
-                .onFailure { error = it.message ?: "Не удалось выполнить поиск" }
+            runCatching {
+                val users = repository.searchUsers(term, profile.uid)
+                val publicChannels = repository.searchChannels(term)
+                users to publicChannels
+            }.onSuccess { (users, publicChannels) ->
+                results = users
+                channels = publicChannels
+                error = null
+            }.onFailure { error = it.message ?: "Не удалось выполнить поиск" }
             loading = false
         }
     }
@@ -1548,7 +1556,7 @@ private fun SearchScreen(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("@username") },
+            placeholder = { Text("@username или название канала") },
             leadingIcon = { Icon(Icons.Outlined.Search, null) },
             trailingIcon = {
                 if (query.isNotBlank()) IconButton(onClick = { query = "" }) {
@@ -1565,64 +1573,119 @@ private fun SearchScreen(
                 CircularProgressIndicator()
             }
             error != null -> Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-            query.length < 2 -> EmptyState(Icons.Outlined.Explore, "Найдите собеседника", "Введите минимум две буквы имени пользователя.")
-            results.isEmpty() -> EmptyState(Icons.Outlined.PersonSearch, "Ничего не найдено", "Проверьте написание @username.")
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                items(results, key = { it.uid }) { user ->
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.padding(13.dp),
-                            verticalAlignment = Alignment.CenterVertically
+            query.length < 2 -> EmptyState(
+                Icons.Outlined.Explore,
+                "Найдите людей и каналы",
+                "Введите минимум две буквы имени пользователя или названия канала."
+            )
+            results.isEmpty() && channels.isEmpty() -> EmptyState(
+                Icons.Outlined.PersonSearch,
+                "Ничего не найдено",
+                "Проверьте написание @username или попробуйте другое название."
+            )
+            else -> LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                if (channels.isNotEmpty()) {
+                    item { SectionTitle("Публичные каналы") }
+                    items(channels, key = { "channel_${it.id}" }) { channel ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Box(
-                                Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF39324F)),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                Modifier.padding(13.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(user.firstName.firstOrNull()?.uppercase() ?: "Q", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(Modifier.width(11.dp))
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(user.displayName, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                    if (user.verified) {
-                                        Spacer(Modifier.width(4.dp))
-                                        Icon(Icons.Outlined.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
-                                    }
+                                Box(
+                                    Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF39324F)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Outlined.Campaign, null, tint = MaterialTheme.colorScheme.primary)
                                 }
-                                Text("@${user.nickname}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-                                if (user.bio.isNotBlank()) Text(user.bio, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
-                            }
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        runCatching {
-                                            if (user.uid in contactUids) repository.removeContact(profile, user.uid)
-                                            else repository.addContact(profile, user.uid)
-                                        }.onSuccess {
-                                            contactUids = if (user.uid in contactUids) contactUids - user.uid else contactUids + user.uid
-                                        }.onFailure {
-                                            Toast.makeText(context, it.message ?: "Не удалось изменить контакты", Toast.LENGTH_LONG).show()
+                                Spacer(Modifier.width(11.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(channel.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        if (channel.isVerified) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(Icons.Outlined.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
                                         }
                                     }
+                                    Text("@${channel.nickname} · ${channel.participants.size} подписч.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                                    if (channel.description.isNotBlank()) Text(channel.description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
                                 }
-                            ) {
-                                Icon(
-                                    if (user.uid in contactUids) Icons.Outlined.PersonRemove else Icons.Outlined.PersonAdd,
-                                    if (user.uid in contactUids) "Убрать из контактов" else "Добавить в контакты",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
+                                FilledTonalIconButton(onClick = { onOpenChat(channel) }) {
+                                    Icon(Icons.Outlined.OpenInNew, "Открыть канал")
+                                }
                             }
-                            FilledTonalIconButton(
-                                onClick = {
-                                    scope.launch {
-                                        runCatching { repository.openDirectChat(profile, user.uid) }
-                                            .onSuccess(onOpenChat)
-                                            .onFailure {
-                                                Toast.makeText(context, it.message ?: "Не удалось открыть чат", Toast.LENGTH_LONG).show()
-                                            }
-                                    }
+                        }
+                    }
+                }
+                if (results.isNotEmpty()) {
+                    item { SectionTitle("Люди") }
+                    items(results, key = { it.uid }) { user ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                Modifier.padding(13.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF39324F)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(user.firstName.firstOrNull()?.uppercase() ?: "Q", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
                                 }
-                            ) { Icon(Icons.Outlined.Chat, "Написать") }
+                                Spacer(Modifier.width(11.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(user.displayName, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        if (user.verified) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(Icons.Outlined.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                    Text("@${user.nickname}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                                    if (user.bio.isNotBlank()) Text(user.bio, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            runCatching {
+                                                if (user.uid in contactUids) repository.removeContact(profile, user.uid)
+                                                else repository.addContact(profile, user.uid)
+                                            }.onSuccess {
+                                                contactUids = if (user.uid in contactUids) contactUids - user.uid else contactUids + user.uid
+                                            }.onFailure {
+                                                Toast.makeText(context, it.message ?: "Не удалось изменить контакты", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        if (user.uid in contactUids) Icons.Outlined.PersonRemove else Icons.Outlined.PersonAdd,
+                                        if (user.uid in contactUids) "Убрать из контактов" else "Добавить в контакты",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            runCatching { repository.openDirectChat(profile, user.uid) }
+                                                .onSuccess(onOpenChat)
+                                                .onFailure {
+                                                    Toast.makeText(context, it.message ?: "Не удалось открыть чат", Toast.LENGTH_LONG).show()
+                                                }
+                                        }
+                                    }
+                                ) { Icon(Icons.Outlined.Chat, "Написать") }
+                            }
                         }
                     }
                 }
