@@ -38,8 +38,7 @@ data class ChatMessage(
     val createdAt: Long,
     val editedAt: Long? = null,
     val readBy: List<String> = emptyList(),
-    val replyTo: String? = null,
-    val replyToPreview: String? = null
+    val replyTo: String? = null
 )
 
 data class DecryptedMessage(val message: ChatMessage, val text: String)
@@ -367,12 +366,14 @@ class ChatRepository(
         profile: QuartaProfile,
         chat: ChatItem,
         plaintext: String,
-        replyTo: String? = null,
-        replyPreview: String? = null
+        replyTo: String? = null
     ): ChatMessage {
         val text = plaintext.trim()
         require(text.isNotEmpty()) { "Сообщение пустое" }
         require(text.length <= 16_000) { "Сообщение слишком длинное" }
+        check(chat.participants.contains(profile.uid) || chat.ownerUid == profile.uid) {
+            "Вы не состоите в этой беседе"
+        }
         if (chat.type == "channel") {
             check(chat.ownerUid == profile.uid || chat.admins.contains(profile.uid)) {
                 "Публиковать в канале могут только администраторы"
@@ -390,8 +391,7 @@ class ChatRepository(
             iv = encrypted.iv,
             createdAt = now,
             readBy = listOf(profile.uid),
-            replyTo = replyTo,
-            replyToPreview = replyPreview
+            replyTo = replyTo
         )
 
         database.getReference("messages/${chat.id}/$messageId").setValue(
@@ -405,8 +405,7 @@ class ChatRepository(
                 "createdAt" to message.createdAt,
                 "editedAt" to null,
                 "readBy" to message.readBy,
-                "replyTo" to message.replyTo,
-                "replyToPreview" to message.replyToPreview
+                "replyTo" to message.replyTo
             )
         ).await()
 
@@ -417,6 +416,38 @@ class ChatRepository(
             )
         ).await()
         return message
+    }
+
+    suspend fun editMessage(
+        profile: QuartaProfile,
+        chat: ChatItem,
+        message: ChatMessage,
+        newPlaintext: String
+    ) {
+        check(message.senderUid == profile.uid) { "Можно редактировать только свои сообщения" }
+        val text = newPlaintext.trim()
+        require(text.isNotEmpty()) { "Сообщение не может быть пустым" }
+        require(text.length <= 16_000) { "Сообщение слишком длинное" }
+        val encrypted = E2eeCrypto.encryptMessage(chatKey(profile, chat), text)
+        val now = System.currentTimeMillis()
+        database.getReference("messages/${chat.id}/${message.id}").updateChildren(
+            mapOf(
+                "ciphertext" to encrypted.ciphertext,
+                "iv" to encrypted.iv,
+                "editedAt" to now
+            )
+        ).await()
+        database.getReference("chats/${chat.id}/updatedAt").setValue(now).await()
+    }
+
+    suspend fun deleteMessage(
+        profile: QuartaProfile,
+        chat: ChatItem,
+        message: ChatMessage
+    ) {
+        check(message.senderUid == profile.uid) { "Можно удалить только свои сообщения" }
+        database.getReference("messages/${chat.id}/${message.id}").removeValue().await()
+        database.getReference("chats/${chat.id}/updatedAt").setValue(System.currentTimeMillis()).await()
     }
 
     suspend fun decryptMessages(
@@ -522,8 +553,7 @@ class ChatRepository(
             createdAt = snapshot.child("createdAt").getValue(Long::class.java) ?: 0L,
             editedAt = snapshot.child("editedAt").getValue(Long::class.java),
             readBy = snapshot.child("readBy").children.mapNotNull { it.getValue(String::class.java) },
-            replyTo = snapshot.child("replyTo").getValue(String::class.java),
-            replyToPreview = snapshot.child("replyToPreview").getValue(String::class.java)
+            replyTo = snapshot.child("replyTo").getValue(String::class.java)
         )
     }
 }
