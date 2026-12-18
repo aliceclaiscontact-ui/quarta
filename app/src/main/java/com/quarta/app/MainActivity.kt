@@ -945,6 +945,20 @@ private fun ChatRoomScreen(
     }
 
     DisposableEffect(roomChat.id, profile.uid) {
+        val listener = repository.observeChat(
+            chatId = roomChat.id,
+            onChanged = { updated ->
+                roomChat = updated
+                channelJoined = updated.type != "channel" ||
+                    updated.ownerUid == profile.uid ||
+                    profile.uid in updated.participants
+            },
+            onError = { error = it.message ?: "Не удалось обновить данные беседы" }
+        )
+        onDispose { listener.remove() }
+    }
+
+    DisposableEffect(roomChat.id, profile.uid) {
         val listener = repository.observeMessages(
             chatId = roomChat.id,
             onChanged = { messages = it },
