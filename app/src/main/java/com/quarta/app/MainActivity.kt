@@ -16,6 +16,10 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,14 +35,25 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.quarta.app.data.AccountRepository
 import com.quarta.app.data.CacheCleaner
+import com.quarta.app.data.ChatItem
+import com.quarta.app.data.ChatMessage
+import com.quarta.app.data.ChatRepository
+import com.quarta.app.data.DecryptedMessage
 import com.quarta.app.data.QuartaProfile
+import com.quarta.app.data.UserSearchResult
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val QViolet = Color(0xFFB9ACFF)
 private val QDark = Color(0xFF111018)
@@ -131,6 +146,12 @@ private fun QuartaRoot() {
         return
     }
 
+    val activeProfile = profile!!
+    val chatRepository = remember(activeProfile.uid) {
+        ChatRepository(repository.databaseFor(activeProfile), repository)
+    }
+    var pendingChat by remember { mutableStateOf<ChatItem?>(null) }
+
     Scaffold(
         containerColor = QDark,
         bottomBar = {
@@ -173,9 +194,22 @@ private fun QuartaRoot() {
             label = "quarta-pages"
         ) { page ->
             when (page) {
-                MainTab.Chats -> ChatsScreen(profile!!)
-                MainTab.Contacts -> SimpleListScreen("Контакты", "Ваши контакты Quarta появятся здесь.", Icons.Outlined.PeopleAlt)
-                MainTab.Search -> SearchScreen()
+                MainTab.Chats -> ChatsScreen(
+                    profile = activeProfile,
+                    repository = chatRepository,
+                    pendingChat = pendingChat,
+                    onPendingConsumed = { pendingChat = null },
+                    onFindPeople = { tab = MainTab.Search }
+                )
+                MainTab.Contacts -> SimpleListScreen("Контакты", "Контакты и быстрые переходы будут подключены следующим этапом.", Icons.Outlined.PeopleAlt)
+                MainTab.Search -> SearchScreen(
+                    profile = activeProfile,
+                    repository = chatRepository,
+                    onOpenChat = { chat ->
+                        pendingChat = chat
+                        tab = MainTab.Chats
+                    }
+                )
                 MainTab.Profile -> ProfileScreen(
                     profile = profile!!,
                     onSave = { first, last, bio ->
@@ -286,30 +320,420 @@ private fun QInput(value: String, onChange: (String) -> Unit, label: String) {
 }
 
 @Composable
-private fun ChatsScreen(profile: QuartaProfile) {
-    Column(Modifier.fillMaxSize().background(QDark).padding(horizontal = 22.dp)) {
-        Spacer(Modifier.height(18.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Quarta", color = QText, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                Text("Привет, ${profile.firstName}", color = QMuted, fontSize = 13.sp)
-            }
-            IconButton(onClick = {}) { Icon(Icons.Outlined.EditNote, "Новое сообщение", tint = QViolet) }
-            IconButton(onClick = {}) { Icon(Icons.Outlined.Add, "Создать", tint = QViolet) }
+private fun ChatsScreen(
+    profile: QuartaProfile,
+    repository: ChatRepository,
+    pendingChat: ChatItem?,
+    onPendingConsumed: () -> Unit,
+    onFindPeople: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var chats by remember { mutableStateOf(emptyList<ChatItem>()) }
+    var titles by remember { mutableStateOf(emptyMap<String, String>()) }
+    var selectedChat by remember { mutableStateOf<ChatItem?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(profile.uid) {
+        runCatching { repository.ensureFavorites(profile) }
+            .onFailure { error = it.message ?: "Не удалось создать Избранное" }
+    }
+
+    DisposableEffect(profile.uid) {
+        val listener = repository.observeChats(
+            uid = profile.uid,
+            onChanged = { chats = it },
+            onError = { error = it.message ?: "Не удалось загрузить чаты" }
+        )
+        onDispose { listener.remove() }
+    }
+
+    LaunchedEffect(pendingChat?.id) {
+        pendingChat?.let {
+            selectedChat = it
+            onPendingConsumed()
         }
-        Spacer(Modifier.height(22.dp))
-        Card(colors = CardDefaults.cardColors(containerColor = QCard), shape = RoundedCornerShape(26.dp)) {
-            Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Outlined.Forum, null, tint = QViolet, modifier = Modifier.size(38.dp))
+    }
+
+    LaunchedEffect(chats, profile.uid) {
+        titles = chats.associate { chat ->
+            chat.id to runCatching { repository.resolveTitle(profile, chat) }
+                .getOrDefault(if (chat.type == "favorites") "Избранное" else "Беседа")
+        }
+    }
+
+    AnimatedContent(
+        targetState = selectedChat,
+        transitionSpec = {
+            (fadeIn(spring(stiffness = 520f)) +
+                slideInHorizontally(initialOffsetX = { it / 12 }, animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f))) togetherWith
+                (fadeOut(spring(stiffness = 600f)) +
+                    slideOutHorizontally(targetOffsetX = { -it / 16 }, animationSpec = spring(dampingRatio = 0.92f, stiffness = 560f)))
+        },
+        label = "chat-navigation"
+    ) { chat ->
+        if (chat == null) {
+            Column(Modifier.fillMaxSize().background(QDark).padding(horizontal = 20.dp)) {
+                Spacer(Modifier.height(18.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Quarta", color = QText, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        Text("Привет, ${profile.firstName}", color = QMuted, fontSize = 13.sp)
+                    }
+                    IconButton(onClick = onFindPeople) {
+                        Icon(Icons.Outlined.EditNote, "Найти собеседника", tint = QViolet)
+                    }
+                    IconButton(onClick = {
+                        scope.launch {
+                            runCatching { repository.ensureFavorites(profile) }
+                                .onFailure { error = it.message }
+                        }
+                    }) {
+                        Icon(Icons.Outlined.Add, "Обновить", tint = QViolet)
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
-                Text("Пока тихо", color = QText, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                Text("Ваши чаты, группы и каналы будут отображаться здесь.", color = QMuted, fontSize = 13.sp)
+                if (error != null) {
+                    Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (chats.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        EmptyState(
+                            Icons.Outlined.Forum,
+                            "Пока тихо",
+                            "Здесь будут личные беседы и Избранное. Найди человека через поиск, чтобы начать общение."
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)
+                    ) {
+                        items(chats, key = { it.id }) { item ->
+                            ChatListCard(
+                                chat = item,
+                                title = titles[item.id] ?: if (item.type == "favorites") "Избранное" else "Беседа",
+                                onClick = { selectedChat = item }
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            ChatRoomScreen(
+                profile = profile,
+                chat = chat,
+                title = titles[chat.id] ?: if (chat.type == "favorites") "Избранное" else chat.title.ifBlank { "Беседа" },
+                repository = repository,
+                onBack = { selectedChat = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatListCard(chat: ChatItem, title: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        color = QCard,
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).background(Color(0xFF39324F)),
+                contentAlignment = Alignment.Center
+            ) {
+                val icon = when (chat.type) {
+                    "favorites" -> Icons.Outlined.Bookmark
+                    "group" -> Icons.Outlined.Groups
+                    "channel" -> Icons.Outlined.Campaign
+                    else -> Icons.Outlined.PersonOutline
+                }
+                Icon(icon, null, tint = QViolet, modifier = Modifier.size(23.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = QText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
+                Text(
+                    when (chat.type) {
+                        "favorites" -> "Личные заметки и сохранённые сообщения"
+                        "group" -> "${chat.participants.size} участника"
+                        "channel" -> "Канал Quarta"
+                        else -> "Личная переписка"
+                    },
+                    color = QMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1
+                )
+            }
+            Icon(Icons.Outlined.ChevronRight, null, tint = QMuted, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun ChatRoomScreen(
+    profile: QuartaProfile,
+    chat: ChatItem,
+    title: String,
+    repository: ChatRepository,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    var messages by remember(chat.id) { mutableStateOf(emptyList<ChatMessage>()) }
+    var decrypted by remember(chat.id) { mutableStateOf(emptyList<DecryptedMessage>()) }
+    var draft by rememberSaveable(chat.id) { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(chat.id, profile.uid) {
+        val listener = repository.observeMessages(
+            chatId = chat.id,
+            onChanged = { messages = it },
+            onError = { error = it.message ?: "Не удалось получить сообщения" }
+        )
+        onDispose { listener.remove() }
+    }
+
+    LaunchedEffect(messages, chat.id) {
+        if (messages.isEmpty()) {
+            decrypted = emptyList()
+        } else {
+            runCatching { repository.decryptMessages(profile, chat, messages) }
+                .onSuccess { decrypted = it }
+                .onFailure { error = it.message ?: "Ошибка расшифровки" }
+            repository.markMessagesRead(profile, chat, messages)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(QDark)) {
+        Row(
+            Modifier.fillMaxWidth().background(QSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "Назад", tint = QText) }
+            Column(Modifier.weight(1f)) {
+                Text(title, color = QText, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
+                Text(
+                    when (chat.type) {
+                        "favorites" -> "Только вы"
+                        "group" -> "${chat.participants.size} участника"
+                        "channel" -> "Канал"
+                        else -> "Сквозное шифрование"
+                    },
+                    color = QMuted,
+                    fontSize = 11.sp
+                )
+            }
+            IconButton(onClick = {}) { Icon(Icons.Outlined.MoreVert, "Ещё", tint = QText) }
+        }
+
+        if (error != null) {
+            Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        }
+
+        if (decrypted.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                EmptyState(Icons.Outlined.Chat, "Начните диалог", "Сообщения шифруются на устройстве до отправки.")
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(decrypted, key = { it.message.id }) { item ->
+                    val own = item.message.senderUid == profile.uid
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (own) Arrangement.End else Arrangement.Start
+                    ) {
+                        Surface(
+                            color = if (own) Color(0xFF40365E) else QCard,
+                            shape = RoundedCornerShape(
+                                topStart = 20.dp,
+                                topEnd = 20.dp,
+                                bottomStart = if (own) 20.dp else 6.dp,
+                                bottomEnd = if (own) 6.dp else 20.dp
+                            ),
+                            modifier = Modifier.widthIn(max = 310.dp)
+                        ) {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                Text(item.text, color = QText, fontSize = 14.sp)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(item.message.createdAt)),
+                                    color = QMuted,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.align(Alignment.End)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
+
+        Surface(color = QSurface, tonalElevation = 2.dp) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Сообщение…") },
+                    shape = RoundedCornerShape(22.dp),
+                    maxLines = 5,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (draft.isNotBlank() && !sending) {
+                                val text = draft
+                                draft = ""
+                                focusManager.clearFocus()
+                                sending = true
+                                scope.launch {
+                                    runCatching { repository.sendText(profile, chat, text) }
+                                        .onFailure {
+                                            draft = text
+                                            Toast.makeText(context, it.message ?: "Не удалось отправить сообщение", Toast.LENGTH_LONG).show()
+                                        }
+                                    sending = false
+                                }
+                            }
+                        }
+                    )
+                )
+                Spacer(Modifier.width(8.dp))
+                FilledIconButton(
+                    onClick = {
+                        val text = draft
+                        if (text.isNotBlank() && !sending) {
+                            draft = ""
+                            focusManager.clearFocus()
+                            sending = true
+                            scope.launch {
+                                runCatching { repository.sendText(profile, chat, text) }
+                                    .onFailure {
+                                        draft = text
+                                        Toast.makeText(context, it.message ?: "Не удалось отправить сообщение", Toast.LENGTH_LONG).show()
+                                    }
+                                sending = false
+                            }
+                        }
+                    },
+                    enabled = draft.isNotBlank() && !sending,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Outlined.Send, "Отправить")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchScreen(
+    profile: QuartaProfile,
+    repository: ChatRepository,
+    onOpenChat: (ChatItem) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var query by rememberSaveable { mutableStateOf("") }
+    var results by remember { mutableStateOf(emptyList<UserSearchResult>()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(query) {
+        val term = query.trim()
+        if (term.length < 2) {
+            results = emptyList()
+            error = null
+        } else {
+            delay(300)
+            loading = true
+            runCatching { repository.searchUsers(term, profile.uid) }
+                .onSuccess { results = it }
+                .onFailure { error = it.message ?: "Не удалось выполнить поиск" }
+            loading = false
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(QDark).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(18.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            AssistChip(onClick = {}, label = { Text("Новая группа") }, leadingIcon = { Icon(Icons.Outlined.Groups, null) })
-            AssistChip(onClick = {}, label = { Text("Канал") }, leadingIcon = { Icon(Icons.Outlined.Campaign, null) })
+        Text("Поиск", color = QText, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(14.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("@username") },
+            leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            trailingIcon = {
+                if (query.isNotBlank()) IconButton(onClick = { query = "" }) {
+                    Icon(Icons.Outlined.Close, "Очистить")
+                }
+            },
+            shape = RoundedCornerShape(18.dp),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+        )
+        Spacer(Modifier.height(12.dp))
+        when {
+            loading -> Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            error != null -> Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+            query.length < 2 -> EmptyState(Icons.Outlined.Explore, "Найдите собеседника", "Введите минимум две буквы имени пользователя.")
+            results.isEmpty() -> EmptyState(Icons.Outlined.PersonSearch, "Ничего не найдено", "Проверьте написание @username.")
+            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                items(results, key = { it.uid }) { user ->
+                    Surface(color = QCard, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.padding(13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF39324F)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(user.firstName.firstOrNull()?.uppercase() ?: "Q", color = QText, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(11.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(user.displayName, color = QText, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    if (user.verified) {
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(Icons.Outlined.Verified, null, tint = QViolet, modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                                Text("@${user.nickname}", color = QMuted, fontSize = 11.sp)
+                                if (user.bio.isNotBlank()) Text(user.bio, color = QMuted, fontSize = 11.sp, maxLines = 1)
+                            }
+                            FilledTonalIconButton(
+                                onClick = {
+                                    scope.launch {
+                                        runCatching { repository.openDirectChat(profile, user.uid) }
+                                            .onSuccess(onOpenChat)
+                                            .onFailure {
+                                                Toast.makeText(context, it.message ?: "Не удалось открыть чат", Toast.LENGTH_LONG).show()
+                                            }
+                                    }
+                                }
+                            ) { Icon(Icons.Outlined.Chat, "Написать") }
+                        }
+                    }
+                }
+            }
         }
     }
 }
