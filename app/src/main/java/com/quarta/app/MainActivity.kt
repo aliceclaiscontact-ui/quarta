@@ -1,6 +1,8 @@
 package com.quarta.app
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
@@ -75,6 +77,12 @@ import java.util.Locale
 private object QuartaThemeState {
     var mode by mutableStateOf("dark")
     var palette by mutableStateOf("violet")
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private val QUARTA_PALETTE_COLORS = mapOf(
@@ -2669,7 +2677,7 @@ private fun AccountIdentityDialog(
     onProfileUpdated: (QuartaProfile) -> Unit
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = context.findActivity()
     val scope = rememberCoroutineScope()
     var usernames by remember(profile.uid) { mutableStateOf(profile.usernames.ifEmpty { listOf(profile.nickname) }) }
     var phoneNumbers by remember(profile.uid) { mutableStateOf(profile.phoneNumbers) }
