@@ -131,6 +131,23 @@ class ChatRepository(
         return RealtimeListener(reference, listener)
     }
 
+    suspend fun resolveTitle(profile: QuartaProfile, chat: ChatItem): String {
+        if (chat.type == "favorites") return "Избранное"
+        if (chat.title.isNotBlank()) return chat.title
+        if (chat.type == "direct") {
+            val peerUid = chat.peerUid(profile.uid) ?: return "Личная переписка"
+            val user = database.getReference("users/$peerUid").get().await()
+            val name = listOf(
+                user.child("firstName").getValue(String::class.java).orEmpty(),
+                user.child("lastName").getValue(String::class.java).orEmpty()
+            ).filter { it.isNotBlank() }.joinToString(" ")
+            return name.ifBlank {
+                user.child("nickname").getValue(String::class.java)?.let { "@$it" } ?: "Пользователь"
+            }
+        }
+        return if (chat.type == "channel") "Канал" else "Группа"
+    }
+
     suspend fun searchUsers(query: String, currentUid: String): List<UserSearchResult> {
         val term = query.trim().removePrefix("@").lowercase()
         if (term.isBlank()) return emptyList()
