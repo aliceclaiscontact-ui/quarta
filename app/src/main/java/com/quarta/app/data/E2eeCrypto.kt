@@ -163,6 +163,9 @@ object E2eeCrypto {
         return SecretKeySpec(digest, "AES")
     }
 
+    fun exportChatKeyBase64(key: SecretKey): String =
+        base64(key.encoded ?: error("Ключ комнаты нельзя экспортировать"))
+
     fun generateChatKeyBase64(): String {
         val raw = ByteArray(32).also(random::nextBytes)
         return base64(raw)
