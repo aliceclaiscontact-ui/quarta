@@ -201,7 +201,7 @@ class ChatRepository(
         if (chat.title.isNotBlank()) return chat.title
         if (chat.type == "direct") {
             val peerUid = chat.peerUid(profile.uid) ?: return "Личная переписка"
-            val user = database.getReference("users/$peerUid").get().await()
+            val user = database.getReference("publicProfiles/$peerUid").get().await()
             val name = listOf(
                 user.child("firstName").getValue(String::class.java).orEmpty(),
                 user.child("lastName").getValue(String::class.java).orEmpty()
@@ -215,7 +215,7 @@ class ChatRepository(
 
     suspend fun loadRoomMembers(chat: ChatItem): List<UserSearchResult> {
         return chat.participants.mapNotNull { uid ->
-            val snapshot = database.getReference("users/$uid").get().await()
+            val snapshot = database.getReference("publicProfiles/$uid").get().await()
             if (!snapshot.exists()) return@mapNotNull null
             UserSearchResult(
                 uid = uid,
@@ -241,7 +241,7 @@ class ChatRepository(
         val contactSnapshot = database.getReference("users/${profile.uid}/contacts").get().await()
         val contactUids = contactSnapshot.children.mapNotNull { it.getValue(String::class.java) }
         return contactUids.mapNotNull { uid ->
-            val user = database.getReference("users/$uid").get().await()
+            val user = database.getReference("publicProfiles/$uid").get().await()
             if (!user.exists()) return@mapNotNull null
             UserSearchResult(
                 uid = uid,
@@ -258,7 +258,7 @@ class ChatRepository(
 
     suspend fun addContact(profile: QuartaProfile, targetUid: String) {
         require(targetUid != profile.uid) { "Нельзя добавить самого себя" }
-        val target = database.getReference("users/$targetUid").get().await()
+        val target = database.getReference("publicProfiles/$targetUid").get().await()
         check(target.exists()) { "Пользователь не найден" }
         val reference = database.getReference("users/${profile.uid}/contacts")
         val current = reference.get().await().children.mapNotNull { it.getValue(String::class.java) }
@@ -274,7 +274,7 @@ class ChatRepository(
     suspend fun searchUsers(query: String, currentUid: String): List<UserSearchResult> {
         val term = query.trim().removePrefix("@").lowercase()
         if (term.isBlank()) return emptyList()
-        val snapshot = database.getReference("users").get().await()
+        val snapshot = database.getReference("publicProfiles").get().await()
         return snapshot.children.mapNotNull { user ->
             val uid = user.key ?: return@mapNotNull null
             if (uid == currentUid) return@mapNotNull null
@@ -366,7 +366,7 @@ class ChatRepository(
 
     suspend fun openDirectChat(profile: QuartaProfile, targetUid: String): ChatItem {
         require(targetUid != profile.uid) { "Нельзя создать личный чат с самим собой" }
-        val otherSnapshot = database.getReference("users/$targetUid").get().await()
+        val otherSnapshot = database.getReference("publicProfiles/$targetUid").get().await()
         check(otherSnapshot.exists()) { "Пользователь больше не найден" }
         check(otherSnapshot.child("publicKeyJwk").exists()) { "У пользователя не настроено E2EE-шифрование" }
 
@@ -859,7 +859,7 @@ class ChatRepository(
     }
 
     private suspend fun loadPublicJwk(uid: String): String {
-        val snapshot = database.getReference("users/$uid/publicKeyJwk").get().await()
+        val snapshot = database.getReference("publicProfiles/$uid/publicKeyJwk").get().await()
         check(snapshot.exists()) { "У собеседника нет публичного ключа шифрования" }
         val values = snapshot.children.associate { it.key.orEmpty() to it.value }
         val json = JSONObject()
