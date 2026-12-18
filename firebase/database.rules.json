@@ -59,7 +59,7 @@
     "system": {
       "ownerUid": {
         ".read": "auth !== null",
-        ".write": "auth !== null && auth.token.email === 'quarta@quarta-app.com' && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && newData.val() === auth.uid))"
+        ".write": "auth !== null && root.child('nicknames').child('quarta').child('uid').val() === auth.uid && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && newData.val() === auth.uid))"
       }
     },
     "chats": {
