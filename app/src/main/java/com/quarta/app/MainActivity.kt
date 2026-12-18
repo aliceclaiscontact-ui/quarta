@@ -643,6 +643,7 @@ private fun NewRoomDialog(
     var roomType by remember { mutableStateOf("group") }
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
+    var channelUsername by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<UserSearchResult>()) }
     var selectedMembers by remember { mutableStateOf(emptyMap<String, UserSearchResult>()) }
@@ -698,6 +699,22 @@ private fun NewRoomDialog(
                     maxLines = 3,
                     shape = RoundedCornerShape(16.dp)
                 )
+                if (roomType == "channel") {
+                    OutlinedTextField(
+                        value = channelUsername,
+                        onValueChange = { channelUsername = it.removePrefix("@").filter { ch -> ch.isLetterOrDigit() || ch == '_' }.take(15) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("@username канала") },
+                        prefix = { Text("@", color = MaterialTheme.colorScheme.primary) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    Text(
+                        "Публичный канал будет находиться через поиск. Публикации доступны посетителям канала; личные беседы и группы остаются зашифрованными.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp
+                    )
+                }
                 if (roomType == "group") {
                     Text("Участники", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     OutlinedTextField(
@@ -744,7 +761,7 @@ private fun NewRoomDialog(
                     }
                     Text("Участники получат отдельный зашифрованный ключ комнаты.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 } else {
-                    Text("Канал создаётся с вами в качестве владельца и администратора. Публикация разрешена только администраторам.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                    Text("Вы будете владельцем и администратором. Публиковать смогут только администраторы.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 }
                 if (error != null) {
                     Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
@@ -761,7 +778,7 @@ private fun NewRoomDialog(
                                 if (roomType == "group") {
                                     repository.createGroup(profile, title, selectedMembers.keys.toList(), description)
                                 } else {
-                                    repository.createChannel(profile, title, description)
+                                    repository.createChannel(profile, title, channelUsername, description)
                                 }
                             }
                             result.onSuccess(onCreated).onFailure {
@@ -772,7 +789,7 @@ private fun NewRoomDialog(
                         }
                     }
                 },
-                enabled = !creating && title.isNotBlank() && (roomType == "channel" || selectedMembers.isNotEmpty())
+                enabled = !creating && title.isNotBlank() && (if (roomType == "channel") channelUsername.matches(Regex("[A-Za-z0-9_]{3,15}")) else selectedMembers.isNotEmpty())
             ) {
                 Text(if (creating) "Создаём…" else "Создать")
             }
