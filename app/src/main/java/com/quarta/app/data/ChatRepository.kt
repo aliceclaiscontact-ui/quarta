@@ -286,6 +286,42 @@ class ChatRepository(
         return result
     }
 
+    suspend fun addMembers(
+        profile: QuartaProfile,
+        chat: ChatItem,
+        memberUids: List<String>
+    ): ChatItem {
+        require(chat.type == "group" || chat.type == "channel") { "Участников можно добавлять только в группу или канал" }
+        check(chat.ownerUid == profile.uid) { "Добавлять участников может только владелец комнаты" }
+        val newMembers = memberUids.distinct().filter { it !in chat.participants && it != profile.uid }
+        if (newMembers.isEmpty()) return chat
+
+        // Only the room owner holds the issuer identity for this room key.
+        val roomKeyBase64 = E2eeCrypto.exportChatKeyBase64(chatKey(profile, chat))
+        val issuerPrivateKey = accounts.privateKeyFor(profile)
+        val keyUpdates = mutableMapOf<String, Any>()
+        newMembers.forEach { uid ->
+            val wrapped = E2eeCrypto.wrapChatKeyForMember(
+                roomKeyBase64,
+                issuerPrivateKey,
+                loadPublicJwk(uid)
+            )
+            keyUpdates["encryptedKeys/$uid"] = mapOf(
+                "ciphertext" to wrapped.ciphertext,
+                "iv" to wrapped.iv
+            )
+        }
+        val updatedParticipants = (chat.participants + newMembers).distinct()
+        database.getReference("chats/${chat.id}").updateChildren(
+            keyUpdates + mapOf(
+                "participants" to updatedParticipants,
+                "updatedAt" to System.currentTimeMillis()
+            )
+        ).await()
+        return parseChat(database.getReference("chats/${chat.id}").get().await())
+            ?: error("Не удалось обновить список участников")
+    }
+
     suspend fun sendText(
         profile: QuartaProfile,
         chat: ChatItem,
