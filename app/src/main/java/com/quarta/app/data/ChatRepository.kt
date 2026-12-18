@@ -38,7 +38,8 @@ data class ChatMessage(
     val createdAt: Long,
     val editedAt: Long? = null,
     val readBy: List<String> = emptyList(),
-    val replyTo: String? = null
+    val replyTo: String? = null,
+    val reactions: Map<String, String> = emptyMap()
 )
 
 data class DecryptedMessage(val message: ChatMessage, val text: String)
@@ -132,6 +133,35 @@ class ChatRepository(
         }
         reference.addValueEventListener(listener)
         return RealtimeListener(reference, listener)
+    }
+
+    fun observeTyping(
+        chatId: String,
+        currentUid: String,
+        onChanged: (Boolean) -> Unit,
+        onError: (Throwable) -> Unit
+    ): RealtimeListener {
+        val reference = database.getReference("typing/$chatId")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val now = System.currentTimeMillis()
+                val someoneTyping = snapshot.children.any { child ->
+                    val uid = child.key
+                    val timestamp = child.getValue(Long::class.java) ?: 0L
+                    uid != null && uid != currentUid && now - timestamp < 6_000L
+                }
+                onChanged(someoneTyping)
+            }
+            override fun onCancelled(error: DatabaseError) = onError(error.toException())
+        }
+        reference.addValueEventListener(listener)
+        return RealtimeListener(reference, listener)
+    }
+
+    suspend fun setTyping(profile: QuartaProfile, chat: ChatItem, typing: Boolean) {
+        val reference = database.getReference("typing/${chat.id}/${profile.uid}")
+        if (typing) reference.setValue(System.currentTimeMillis()).await()
+        else reference.removeValue().await()
     }
 
     suspend fun resolveTitle(profile: QuartaProfile, chat: ChatItem): String {
@@ -415,6 +445,7 @@ class ChatRepository(
                 "deletedFor" to emptyMap<String, Any>()
             )
         ).await()
+        runCatching { setTyping(profile, chat, false) }
         return message
     }
 
@@ -448,6 +479,22 @@ class ChatRepository(
         check(message.senderUid == profile.uid) { "Можно удалить только свои сообщения" }
         database.getReference("messages/${chat.id}/${message.id}").removeValue().await()
         database.getReference("chats/${chat.id}/updatedAt").setValue(System.currentTimeMillis()).await()
+    }
+
+    suspend fun toggleReaction(
+        profile: QuartaProfile,
+        chat: ChatItem,
+        message: ChatMessage,
+        emoji: String
+    ) {
+        check(chat.participants.contains(profile.uid) || chat.ownerUid == profile.uid) {
+            "Вы не состоите в этой беседе"
+        }
+        require(emoji in setOf("❤️", "💜", "🔥", "😂", "👍", "😮")) { "Недопустимая реакция" }
+        val reference = database.getReference("messages/${chat.id}/${message.id}/reactions/${profile.uid}")
+        val current = reference.get().await().getValue(String::class.java)
+        if (current == emoji) reference.removeValue().await()
+        else reference.setValue(emoji).await()
     }
 
     suspend fun decryptMessages(
@@ -553,7 +600,12 @@ class ChatRepository(
             createdAt = snapshot.child("createdAt").getValue(Long::class.java) ?: 0L,
             editedAt = snapshot.child("editedAt").getValue(Long::class.java),
             readBy = snapshot.child("readBy").children.mapNotNull { it.getValue(String::class.java) },
-            replyTo = snapshot.child("replyTo").getValue(String::class.java)
+            replyTo = snapshot.child("replyTo").getValue(String::class.java),
+            reactions = snapshot.child("reactions").children.mapNotNull { child ->
+                val uid = child.key
+                val emoji = child.getValue(String::class.java)
+                if (uid != null && emoji != null) uid to emoji else null
+            }.toMap()
         )
     }
 }
