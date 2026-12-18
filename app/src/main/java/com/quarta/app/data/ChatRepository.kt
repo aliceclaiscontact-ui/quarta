@@ -407,7 +407,6 @@ class ChatRepository(
         database.getReference("chatMembers/${profile.uid}/${chat.id}").removeValue().await()
         val updated = parseChat(database.getReference("chats/${chat.id}").get().await())
             ?: error("Не удалось отписаться от канала")
-        publishChannelIndex(updated)
         return updated
     }
 
@@ -522,11 +521,7 @@ class ChatRepository(
         val ownedChannels = allChannels.children.count { child ->
             child.child("ownerUid").getValue(String::class.java) == profile.uid
         }
-        val maxOwned = when {
-            profile.isOwner || profile.subscription == "super" -> 100
-            profile.subscription == "plus" -> 20
-            else -> 10
-        }
+        val maxOwned = if (profile.isOwner || profile.subscription == "super") 100 else 10
         check(ownedChannels < maxOwned) { "Достигнут лимит каналов для вашего тарифа: $maxOwned" }
 
         val chatId = "channel_${UUID.randomUUID().toString().replace("-", "").take(20)}"
