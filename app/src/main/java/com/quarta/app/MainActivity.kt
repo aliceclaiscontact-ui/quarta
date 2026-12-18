@@ -1651,7 +1651,7 @@ private suspend fun loadPickerMedia(context: Context, tab: MediaPickerTab): List
                     projection,
                     null,
                     null,
-                    "\${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                    "${MediaStore.MediaColumns.DATE_ADDED} DESC"
                 )?.use { cursor ->
                     val idIndex = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                     val nameIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -1976,7 +1976,7 @@ private fun MediaAttachmentPickerSheet(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            "\${durationLabel(item.durationMs)} · \${sizeLabel(item.sizeBytes)}",
+                                            "${durationLabel(item.durationMs)} · ${sizeLabel(item.sizeBytes)}",
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             fontSize = 11.sp
                                         )
@@ -2028,7 +2028,7 @@ private fun MediaAttachmentPickerSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "\${selectedItems.size} выбрано",
+                        "${selectedItems.size} выбрано",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.sp,
                         modifier = Modifier.weight(1f)
@@ -2134,7 +2134,7 @@ private fun MediaAttachmentMessage(
                 ) {
                     Text(attachment.fileName, color = Color.White, maxLines = 1, fontSize = 11.sp)
                     Text(
-                        "\${if (attachment.durationMs > 0L) durationLabel(attachment.durationMs) else "Видео"} · \${sizeLabel(attachment.sizeBytes)}",
+                        "${if (attachment.durationMs > 0L) durationLabel(attachment.durationMs) else "Видео"} · ${sizeLabel(attachment.sizeBytes)}",
                         color = Color.White.copy(alpha = 0.78f),
                         fontSize = 10.sp
                     )
@@ -2204,7 +2204,7 @@ private fun MediaAttachmentMessage(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "\${if (attachment.durationMs > 0L) durationLabel(attachment.durationMs) else "Аудиофайл"} · \${sizeLabel(attachment.sizeBytes)}",
+                        "${if (attachment.durationMs > 0L) durationLabel(attachment.durationMs) else "Аудиофайл"} · ${sizeLabel(attachment.sizeBytes)}",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.sp
                     )
@@ -2240,7 +2240,7 @@ private fun MediaAttachmentMessage(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            "\${attachment.mimeType.ifBlank { "Файл" }} · \${sizeLabel(attachment.sizeBytes)}",
+                            "${attachment.mimeType.ifBlank { "Файл" }} · ${sizeLabel(attachment.sizeBytes)}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 10.sp,
                             maxLines = 1
