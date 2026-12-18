@@ -1,0 +1,9 @@
+{
+  "system": {
+    "ownerUid": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.uid == newData.val() && auth.token.email == 'quarta@quarta-app.com' && (!data.exists() || data.val() == auth.uid)",
+      ".validate": "newData.isString() && newData.val() == auth.uid"
+    }
+  }
+}
