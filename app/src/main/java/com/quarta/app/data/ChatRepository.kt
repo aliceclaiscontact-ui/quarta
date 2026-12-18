@@ -631,7 +631,7 @@ class ChatRepository(
         val nextVersion = chat.keyVersion + 1
         val nextKey = E2eeCrypto.generateChatKeyBase64()
         val nextPackages = wrapKeyForParticipants(profile, participants, nextKey)
-        val updates = mutableMapOf<String, Any>(
+        val updates = mutableMapOf<String, Any?>(
             "participants" to participants,
             "members" to memberMap(participants),
             "encryptedKeys" to nextPackages,
