@@ -2561,7 +2561,7 @@ private fun SettingsScreen(
                 ) {
                     Icon(Icons.Outlined.Badge, null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Имена и номера телефона")
+                    Text("Имена пользователя")
                 }
                 OutlinedButton(
                     onClick = { passwordDialogOpen = true },
@@ -2572,8 +2572,6 @@ private fun SettingsScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("Изменить пароль")
                 }
-                SettingsRow(Icons.Outlined.PhoneIphone, "Номер телефона", profile.phoneNumbers.firstOrNull() ?: profile.phoneNumber.ifBlank { "Не привязан" })
-                Text("Номер телефона будет добавляться только после SMS-подтверждения. Неподтверждённые номера не сохраняются.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SectionTitle("Активные сессии")
                     Spacer(Modifier.weight(1f))
@@ -2898,15 +2896,9 @@ private fun AccountIdentityDialog(
     onProfileUpdated: (QuartaProfile) -> Unit
 ) {
     val context = LocalContext.current
-    val activity = context.findActivity()
     val scope = rememberCoroutineScope()
     var usernames by remember(profile.uid) { mutableStateOf(profile.usernames.ifEmpty { listOf(profile.nickname) }) }
-    var phoneNumbers by remember(profile.uid) { mutableStateOf(profile.phoneNumbers) }
     var newUsername by remember { mutableStateOf("") }
-    var phoneInput by remember { mutableStateOf("") }
-    var verificationId by remember { mutableStateOf<String?>(null) }
-    var phoneChallengeNonce by remember { mutableStateOf<String?>(null) }
-    var smsCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -2918,15 +2910,14 @@ private fun AccountIdentityDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Имена и номера") },
+        title = { Text("Имена пользователя") },
         text = {
             Column(
-                Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Дополнительные имена", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 Text(
-                    "Все имена ведут к одному аккаунту и позволяют входить с тем же паролем. Основное имя нельзя удалить.",
+                    "До пяти имён могут вести к одному аккаунту. Для входа используется любое из них и один общий пароль. Телефон не требуется.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp
                 )
@@ -2985,163 +2976,13 @@ private fun AccountIdentityDialog(
                         enabled = !busy && newUsername.isNotBlank()
                     ) { Icon(Icons.Outlined.AddCircle, "Добавить имя", tint = MaterialTheme.colorScheme.primary) }
                 }
-
-                HorizontalDivider()
-                Text("Подтверждённые номера телефона", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                Text(
-                    "Каждый номер подтверждается отдельным SMS. Номера хранятся приватно в профиле и не публикуются в открытой карточке.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp
-                )
-                phoneNumbers.forEach { number ->
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(14.dp)) {
-                        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.VerifiedUser, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(number, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        runCatching { repository.removePhoneNumber(profile.copy(phoneNumbers = phoneNumbers), number) }
-                                            .onSuccess {
-                                                phoneNumbers = it.phoneNumbers
-                                                onProfileUpdated(it)
-                                                message = "Номер отвязан"
-                                            }
-                                            .onFailure { message = it.message ?: "Не удалось отвязать номер" }
-                                        busy = false
-                                    }
-                                },
-                                enabled = !busy
-                            ) { Icon(Icons.Outlined.RemoveCircleOutline, "Отвязать номер", tint = MaterialTheme.colorScheme.error) }
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = phoneInput,
-                    onValueChange = { phoneInput = it.take(20) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Номер в международном формате") },
-                    placeholder = { Text("+995…") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(15.dp)
-                )
-                if (verificationId == null) {
-                    Button(
-                        onClick = {
-                            val currentActivity = activity
-                            if (currentActivity == null) {
-                                message = "Не удалось получить Activity для SMS-подтверждения"
-                            } else {
-                                busy = true
-                                scope.launch {
-                                    val nonceResult = runCatching { repository.createPhoneChallenge(profile) }
-                                    nonceResult.onFailure {
-                                        busy = false
-                                        message = it.message ?: "Не удалось начать подтверждение"
-                                    }.onSuccess { nonce ->
-                                        phoneChallengeNonce = nonce
-                                        repository.requestPhoneVerification(
-                                            currentActivity,
-                                            phoneInput,
-                                            onCodeSent = {
-                                                verificationId = it
-                                                busy = false
-                                                message = "Код отправлен. Проверь SMS."
-                                            },
-                                            onAutoVerified = { credential ->
-                                                scope.launch {
-                                                    busy = true
-                                                    runCatching { repository.verifyPhoneCredential(profile, credential, nonce) }
-                                                        .onSuccess {
-                                                            phoneNumbers = it.phoneNumbers
-                                                            onProfileUpdated(it)
-                                                            phoneChallengeNonce = null
-                                                            message = "Номер автоматически подтверждён"
-                                                        }
-                                                        .onFailure { message = it.message ?: "Не удалось подтвердить номер" }
-                                                    busy = false
-                                                }
-                                            },
-                                            onFailure = { failure ->
-                                                scope.launch { runCatching { repository.cancelPhoneChallenge(profile, nonce) } }
-                                                phoneChallengeNonce = null
-                                                busy = false
-                                                message = failure.message ?: "Не удалось отправить SMS"
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                        enabled = !busy && phoneInput.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(15.dp)
-                    ) {
-                        Icon(Icons.Outlined.Sms, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (busy) "Отправляем…" else "Отправить код")
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = smsCode,
-                        onValueChange = { smsCode = it.filter(Char::isDigit).take(6) },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Код из SMS") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(15.dp)
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                val nonce = phoneChallengeNonce
-                                if (nonce != null) scope.launch { runCatching { repository.cancelPhoneChallenge(profile, nonce) } }
-                                verificationId = null
-                                phoneChallengeNonce = null
-                                smsCode = ""
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Изменить номер") }
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    busy = true
-                                    runCatching { repository.verifyPhoneCode(profile, verificationId.orEmpty(), smsCode, phoneChallengeNonce.orEmpty()) }
-                                        .onSuccess {
-                                            phoneNumbers = it.phoneNumbers
-                                            onProfileUpdated(it)
-                                            verificationId = null
-                                            phoneChallengeNonce = null
-                                            smsCode = ""
-                                            phoneInput = ""
-                                            message = "Номер подтверждён и привязан"
-                                        }
-                                        .onFailure { message = it.message ?: "Неверный код" }
-                                    busy = false
-                                }
-                            },
-                            enabled = !busy && smsCode.length == 6,
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Подтвердить") }
-                    }
-                }
-
                 message?.let {
-                    Text(it, color = if (it.contains("не удалось") || it.contains("Неверный") || it.contains("уже привязан")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, fontSize = 11.sp)
+                    Text(it, color = if (it.contains("не удалось") || it.contains("занято")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, fontSize = 11.sp)
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val nonce = phoneChallengeNonce
-                    if (nonce != null) scope.launch { runCatching { repository.cancelPhoneChallenge(profile, nonce) } }
-                    onDismiss()
-                }
-            ) { Text("Готово") }
-        }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } }
     )
 }
 

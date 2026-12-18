@@ -1,6 +1,5 @@
 package com.quarta.app.data
 
-import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -8,10 +7,6 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.EmailAuthProvider
-import com.google.firebase.auth.PhoneAuthCredential
-import com.google.firebase.auth.PhoneAuthOptions
-import com.google.firebase.auth.PhoneAuthProvider
-import com.google.firebase.FirebaseException
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
@@ -24,7 +19,6 @@ import org.json.JSONObject
 import java.security.PrivateKey
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 data class QuartaProfile(
@@ -39,8 +33,6 @@ data class QuartaProfile(
     val customStatusExpiresAt: Long? = null,
     val personalChannelId: String = "",
     val subscription: String = "free",
-    val phoneNumber: String = "",
-    val phoneNumbers: List<String> = emptyList(),
     val usernames: List<String> = emptyList(),
     val avatarUrl: String = "",
     val videoAvatarUrl: String = "",
@@ -226,14 +218,16 @@ class AccountRepository(context: Context) {
     private fun firebaseApp(username: String): FirebaseApp {
         val appName = "quarta_" + username.lowercase().replace(Regex("[^a-z0-9_]"), "_")
         FirebaseApp.getApps(appContext).firstOrNull { it.name == appName }?.let { return it }
-        // These are the Firebase client identifiers from the original Quarta web config.
-        // Firebase-only API keys are public project identifiers, not service-account secrets.
+        // Use the Android app configuration generated from app/google-services.json.
+        // Each username still gets an isolated FirebaseAuth instance/session.
+        val defaultOptions = FirebaseApp.getInstance().options
         val options = FirebaseOptions.Builder()
-            .setApiKey("AIzaSyA90N8ybGMnizd9mkjqbJGcK-0Gk5xGO7k")
-            .setApplicationId("1:719113723310:web:1eba80183698e814847c3f")
-            .setProjectId("quarta-b5f4f")
-            .setDatabaseUrl("https://quarta-b5f4f-default-rtdb.firebaseio.com")
-            .setStorageBucket("quarta-b5f4f.firebasestorage.app")
+            .setApiKey(defaultOptions.apiKey ?: error("В google-services.json отсутствует api_key"))
+            .setApplicationId(defaultOptions.applicationId ?: error("В google-services.json отсутствует mobilesdk_app_id"))
+            .setProjectId(defaultOptions.projectId ?: error("В google-services.json отсутствует project_id"))
+            .setDatabaseUrl(defaultOptions.databaseUrl ?: "https://quarta-b5f4f-default-rtdb.firebaseio.com")
+            .setStorageBucket(defaultOptions.storageBucket)
+            .setGcmSenderId(defaultOptions.gcmSenderId)
             .build()
         return FirebaseApp.initializeApp(appContext, options, appName)
             ?: error("Не удалось инициализировать Firebase")
@@ -512,144 +506,6 @@ class AccountRepository(context: Context) {
         return updated
     }
 
-    fun requestPhoneVerification(
-        activity: Activity,
-        phoneNumber: String,
-        onCodeSent: (String) -> Unit,
-        onAutoVerified: (PhoneAuthCredential) -> Unit,
-        onFailure: (Throwable) -> Unit
-    ) {
-        val normalized = normalizePhoneNumber(phoneNumber)
-        val phoneAuth = FirebaseAuth.getInstance(firebaseApp("phone_verification"))
-        val options = PhoneAuthOptions.newBuilder(phoneAuth)
-            .setPhoneNumber(normalized)
-            .setTimeout(60L, TimeUnit.SECONDS)
-            .setActivity(activity)
-            .setCallbacks(object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
-                override fun onVerificationCompleted(credential: PhoneAuthCredential) {
-                    onAutoVerified(credential)
-                }
-                override fun onVerificationFailed(error: FirebaseException) {
-                    onFailure(error)
-                }
-                override fun onCodeSent(
-                    verificationId: String,
-                    token: PhoneAuthProvider.ForceResendingToken
-                ) {
-                    onCodeSent(verificationId)
-                }
-            })
-            .build()
-        PhoneAuthProvider.verifyPhoneNumber(options)
-    }
-
-    suspend fun createPhoneChallenge(profile: QuartaProfile): String {
-        require(profile.phoneNumbers.size < 5) { "К одному аккаунту можно привязать до пяти номеров" }
-        val auth = FirebaseAuth.getInstance(firebaseApp(profile.nickname))
-        check(auth.currentUser?.uid == profile.uid) { "Сессия аккаунта изменилась" }
-        val nonce = UUID.randomUUID().toString()
-        databaseFor(profile).getReference("users/${profile.uid}/phoneChallenges/$nonce")
-            .setValue(mapOf("createdAt" to System.currentTimeMillis()))
-            .await()
-        return nonce
-    }
-
-    suspend fun cancelPhoneChallenge(profile: QuartaProfile, nonce: String) {
-        databaseFor(profile).getReference("users/${profile.uid}/phoneChallenges/$nonce").removeValue().await()
-    }
-
-    suspend fun verifyPhoneCode(
-        profile: QuartaProfile,
-        verificationId: String,
-        smsCode: String,
-        challengeNonce: String
-    ): QuartaProfile {
-        require(smsCode.matches(Regex("[0-9]{6}"))) { "Введите шестизначный код из SMS" }
-        val credential = PhoneAuthProvider.getCredential(verificationId, smsCode)
-        return verifyPhoneCredential(profile, credential, challengeNonce)
-    }
-
-    suspend fun verifyPhoneCredential(
-        profile: QuartaProfile,
-        credential: PhoneAuthCredential,
-        challengeNonce: String
-    ): QuartaProfile {
-        require(challengeNonce.matches(Regex("[a-f0-9-]{36}"))) { "Срок подтверждения номера истёк. Запроси новый код." }
-        val phoneApp = firebaseApp("phone_verification")
-        val phoneAuth = FirebaseAuth.getInstance(phoneApp)
-        val phoneUser = phoneAuth.signInWithCredential(credential).await().user
-            ?: error("Firebase не подтвердил номер")
-        val normalized = normalizePhoneNumber(phoneUser.phoneNumber.orEmpty())
-        val hash = phoneHash(normalized)
-        val phoneDb = FirebaseDatabase.getInstance(phoneApp)
-        val mainDb = databaseFor(profile)
-        val proofPath = "phoneProofs/${phoneUser.uid}/$challengeNonce"
-
-        try {
-            // The secondary Phone Auth identity writes the proof. RTDB rules
-            // compare the submitted number with auth.token.phone_number and
-            // require the nonce to exist under the already-authenticated UID.
-            phoneDb.getReference(proofPath).setValue(
-                mapOf(
-                    "ownerUid" to profile.uid,
-                    "number" to normalized,
-                    "verifiedAt" to System.currentTimeMillis()
-                )
-            ).await()
-
-            val proof = mainDb.getReference(proofPath).get().await()
-            check(proof.child("ownerUid").getValue(String::class.java) == profile.uid &&
-                proof.child("number").getValue(String::class.java) == normalized
-            ) { "Не удалось проверить связь SMS-подтверждения с аккаунтом" }
-
-            val verifiedAt = System.currentTimeMillis()
-            mainDb.getReference("phoneIndex/$hash").setValue(
-                mapOf(
-                    "uid" to profile.uid,
-                    "phoneAuthUid" to phoneUser.uid,
-                    "nonce" to challengeNonce,
-                    "verifiedAt" to verifiedAt
-                )
-            ).await()
-
-
-            mainDb.getReference("users/${profile.uid}/phoneNumbers/$hash").setValue(
-                mapOf("number" to normalized, "verifiedAt" to verifiedAt)
-            ).await()
-            val phones = (profile.phoneNumbers + normalized).distinct()
-            return profile.copy(phoneNumbers = phones, phoneNumber = phones.firstOrNull().orEmpty())
-        } finally {
-            runCatching { mainDb.getReference("users/${profile.uid}/phoneChallenges/$challengeNonce").removeValue().await() }
-            runCatching { mainDb.getReference(proofPath).removeValue().await() }
-            // Remove the short-lived phone-only Auth identity after its proof is consumed.
-            runCatching { phoneUser.delete().await() }
-            runCatching { phoneAuth.signOut() }
-        }
-    }
-
-    suspend fun removePhoneNumber(profile: QuartaProfile, phoneNumber: String): QuartaProfile {
-        val normalized = normalizePhoneNumber(phoneNumber)
-        val hash = phoneHash(normalized)
-        val db = databaseFor(profile)
-        require(normalized in profile.phoneNumbers) { "Номер не найден в этом аккаунте" }
-        db.getReference("phoneIndex/$hash").removeValue().await()
-        db.getReference("users/${profile.uid}/phoneNumbers/$hash").removeValue().await()
-        val updatedPhones = profile.phoneNumbers.filterNot { it == normalized }
-        return profile.copy(phoneNumbers = updatedPhones, phoneNumber = updatedPhones.firstOrNull().orEmpty())
-    }
-
-    private fun normalizePhoneNumber(raw: String): String {
-        val value = raw.replace(Regex("[\\s()\\-]"), "")
-        require(value.matches(Regex("^\\+[1-9][0-9]{7,14}$"))) {
-            "Укажите номер в международном формате, например +9955XXXXXXXX"
-        }
-        return value
-    }
-
-    // E.164 digits are used as a protected RTDB key. Rules prevent other
-    // accounts from reading an occupied key; there is no public phone directory.
-    private fun phoneHash(value: String): String = value.removePrefix("+")
-
     suspend fun saveMediaCloudName(value: String) {
         val cleaned = value.trim().lowercase()
         require(cleaned.isBlank() || cleaned.matches(Regex("[a-z0-9_-]{2,40}"))) {
@@ -762,10 +618,6 @@ class AccountRepository(context: Context) {
             customStatusExpiresAt = snapshot.child("customStatus/expiresAt").getValue(Long::class.java),
             personalChannelId = snapshot.child("personalChannelId").getValue(String::class.java).orEmpty(),
             subscription = snapshot.child("subscription").getValue(String::class.java) ?: "free",
-            phoneNumber = snapshot.child("phoneNumber").getValue(String::class.java).orEmpty(),
-            phoneNumbers = snapshot.child("phoneNumbers").children.mapNotNull { child ->
-                child.child("number").getValue(String::class.java)
-            }.distinct(),
             usernames = (listOf(snapshot.child("nickname").getValue(String::class.java).orEmpty()) +
                 snapshot.child("usernames").children.mapNotNull { it.key }).filter { it.isNotBlank() }.distinct(),
             avatarUrl = snapshot.child("avatarUrl").getValue(String::class.java).orEmpty(),
