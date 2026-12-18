@@ -3,6 +3,14 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val cloudinaryCloudName = providers.gradleProperty("CLOUDINARY_CLOUD_NAME")
+    .orElse(providers.environmentVariable("CLOUDINARY_CLOUD_NAME"))
+    .getOrElse("")
+val cloudinaryUploadPreset = providers.gradleProperty("CLOUDINARY_UPLOAD_PRESET")
+    .orElse(providers.environmentVariable("CLOUDINARY_UPLOAD_PRESET"))
+    .getOrElse("quartamedia")
+
 android {
     namespace = "com.quarta.app"
     compileSdk = 35
@@ -12,8 +20,13 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "CLOUDINARY_CLOUD_NAME", "\"$cloudinaryCloudName\"")
+        buildConfigField("String", "CLOUDINARY_UPLOAD_PRESET", "\"$cloudinaryUploadPreset\"")
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
