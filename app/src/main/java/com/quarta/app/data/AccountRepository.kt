@@ -11,6 +11,8 @@ import com.google.firebase.database.MutableData
 import com.google.firebase.database.Transaction
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
+import org.json.JSONObject
+import java.security.PrivateKey
 import kotlin.coroutines.resume
 
 data class QuartaProfile(
@@ -25,6 +27,11 @@ data class QuartaProfile(
     val personalChannelId: String = "",
     val subscription: String = "free",
     val phoneNumber: String = "",
+    val publicKeyJwkJson: String = "",
+    val encryptedPrivateKey: String = "",
+    val pbkdf2Salt: String = "",
+    val pbkdf2Iv: String = "",
+    val contacts: List<String> = emptyList(),
     val isOwner: Boolean = false
 ) {
     val displayName: String
@@ -32,15 +39,18 @@ data class QuartaProfile(
 }
 
 /**
- * Each username gets an independent named FirebaseApp. FirebaseAuth persists
- * each app's credential state separately, so switching accounts does not
- * silently sign the previous account out.
+ * Each username gets an independent named FirebaseApp, hence independent
+ * persisted FirebaseAuth sessions. Decrypted E2EE identity keys are held only
+ * in memory and in the Android Keystore-backed LocalKeyVault.
  */
 class AccountRepository(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("quarta_account_registry", Context.MODE_PRIVATE)
+    private val keyVault = LocalKeyVault(appContext)
+    private val privateKeys = mutableMapOf<String, PrivateKey>()
 
-    fun savedAccounts(): List<String> = prefs.getStringSet("usernames", emptySet()).orEmpty().toList().sorted()
+    fun savedAccounts(): List<String> =
+        prefs.getStringSet("usernames", emptySet()).orEmpty().toList().sorted()
 
     private fun rememberAccount(username: String) {
         val names = prefs.getStringSet("usernames", emptySet()).orEmpty().toMutableSet()
@@ -57,8 +67,8 @@ class AccountRepository(context: Context) {
     private fun firebaseApp(username: String): FirebaseApp {
         val appName = "quarta_" + username.lowercase().replace(Regex("[^a-z0-9_]"), "_")
         FirebaseApp.getApps(appContext).firstOrNull { it.name == appName }?.let { return it }
-        // Public client identifiers carried over from the supplied Quarta HTML.
-        // Never embed service-account keys or provider API secrets in the app.
+        // These are the Firebase client identifiers from the original Quarta web config.
+        // Firebase-only API keys are public project identifiers, not service-account secrets.
         val options = FirebaseOptions.Builder()
             .setApiKey("AIzaSyA90N8ybGMnizd9mkjqbJGcK-0Gk5xGO7k")
             .setApplicationId("1:719113723310:web:1eba80183698e814847c3f")
@@ -69,6 +79,13 @@ class AccountRepository(context: Context) {
         return FirebaseApp.initializeApp(appContext, options, appName)
             ?: error("Не удалось инициализировать Firebase")
     }
+
+    fun databaseFor(profile: QuartaProfile): FirebaseDatabase =
+        FirebaseDatabase.getInstance(firebaseApp(profile.nickname))
+
+    fun privateKeyFor(profile: QuartaProfile): PrivateKey =
+        privateKeys[profile.uid] ?: keyVault.load(profile.uid)?.also { privateKeys[profile.uid] = it }
+        ?: error("Не удалось открыть ключ шифрования. Войдите в аккаунт с паролем ещё раз.")
 
     private fun emailFor(username: String) = "${username.lowercase()}@quarta-app.com"
 
@@ -82,12 +99,32 @@ class AccountRepository(context: Context) {
 
     suspend fun signIn(rawUsername: String, password: String): QuartaProfile {
         val username = validateUsername(rawUsername)
-        check(savedAccounts().contains(username) || savedAccounts().size < 5) { "Можно сохранить не более пяти аккаунтов на устройстве" }
+        check(savedAccounts().contains(username) || savedAccounts().size < 5) {
+            "Можно сохранить не более пяти аккаунтов на устройстве"
+        }
         require(password.isNotBlank()) { "Введите пароль" }
+
         val app = firebaseApp(username)
         val auth = FirebaseAuth.getInstance(app)
         auth.signInWithEmailAndPassword(emailFor(username), password).await()
         val profile = loadProfile(app, auth)
+
+        check(
+            profile.encryptedPrivateKey.isNotBlank() &&
+                profile.pbkdf2Salt.isNotBlank() &&
+                profile.pbkdf2Iv.isNotBlank()
+        ) { "В профиле нет ключа E2EE. Этот старый аккаунт пока нельзя открыть в Android-версии." }
+
+        // Match the source HTML: PBKDF2-HMAC-SHA256 (120,000) + AES-256-GCM.
+        val privateKey = E2eeCrypto.decryptPrivateKey(
+            profile.encryptedPrivateKey,
+            profile.pbkdf2Salt,
+            profile.pbkdf2Iv,
+            password
+        )
+        val privateJwk = E2eeCrypto.privateKeyToJwkJson(profile, privateKey)
+        keyVault.store(profile.uid, privateJwk)
+        privateKeys[profile.uid] = privateKey
         rememberAccount(username)
         return profile
     }
@@ -102,15 +139,31 @@ class AccountRepository(context: Context) {
         check(savedAccounts().size < 5) { "Можно сохранить не более пяти аккаунтов на устройстве" }
         require(password.length >= 6) { "Пароль должен содержать не менее 6 символов" }
         require(firstName.isNotBlank()) { "Укажите имя" }
+
         val app = firebaseApp(username)
         val auth = FirebaseAuth.getInstance(app)
         val user = auth.createUserWithEmailAndPassword(emailFor(username), password).await().user
             ?: error("Firebase не вернул созданный аккаунт")
         val uid = user.uid
         val database = FirebaseDatabase.getInstance(app)
+        var nicknameClaimed = false
+
         try {
-            check(claimNickname(database, username, uid)) { "Имя пользователя уже занято" }
-            val profile = QuartaProfile(uid, username, firstName.trim(), lastName.trim(), "")
+            nicknameClaimed = claimNickname(database, username, uid)
+            check(nicknameClaimed) { "Имя пользователя уже занято" }
+
+            val identity = E2eeCrypto.generateIdentity(password)
+            val profile = QuartaProfile(
+                uid = uid,
+                nickname = username,
+                firstName = firstName.trim(),
+                lastName = lastName.trim(),
+                bio = "",
+                publicKeyJwkJson = identity.publicKeyJwk,
+                encryptedPrivateKey = identity.encryptedPrivateKey.encryptedPrivateKey,
+                pbkdf2Salt = identity.encryptedPrivateKey.pbkdf2Salt,
+                pbkdf2Iv = identity.encryptedPrivateKey.pbkdf2Iv
+            )
             database.getReference("users/$uid").setValue(profile.toFirebaseMap()).await()
 
             if (username == "quarta") {
@@ -118,9 +171,14 @@ class AccountRepository(context: Context) {
                     "Системный аккаунт @quarta уже закреплён за другим UID. Регистрация остановлена."
                 }
             }
+
+            keyVault.store(uid, identity.privateKeyJwk)
+            privateKeys[uid] = identity.privateKey
             rememberAccount(username)
             return profile.copy(isOwner = username == "quarta")
         } catch (error: Throwable) {
+            runCatching { database.getReference("users/$uid").removeValue().await() }
+            if (nicknameClaimed) runCatching { releaseNickname(database, username, uid) }
             runCatching { auth.currentUser?.delete()?.await() }
             throw error
         }
@@ -131,7 +189,11 @@ class AccountRepository(context: Context) {
         val app = firebaseApp(username)
         val auth = FirebaseAuth.getInstance(app)
         check(auth.currentUser != null) { "Сессия @${username} не найдена. Войдите в аккаунт заново." }
-        return loadProfile(app, auth)
+        val profile = loadProfile(app, auth)
+        check(privateKeys.containsKey(profile.uid) || keyVault.load(profile.uid) != null) {
+            "Сессия @${username} сохранена, но локальный ключ не найден. Войдите снова с паролем."
+        }
+        return profile
     }
 
     suspend fun updateProfile(
@@ -153,12 +215,26 @@ class AccountRepository(context: Context) {
     }
 
     suspend fun signOut(username: String) {
-        runCatching { FirebaseAuth.getInstance(firebaseApp(username)).signOut() }
+        val app = firebaseApp(username)
+        val uid = FirebaseAuth.getInstance(app).currentUser?.uid
+        runCatching { FirebaseAuth.getInstance(app).signOut() }
         forgetAccount(username)
+        if (uid != null) {
+            privateKeys.remove(uid)
+            keyVault.remove(uid)
+        }
     }
 
     suspend fun signOutAll() {
-        savedAccounts().forEach { name -> runCatching { FirebaseAuth.getInstance(firebaseApp(name)).signOut() } }
+        savedAccounts().forEach { name ->
+            val app = firebaseApp(name)
+            val uid = FirebaseAuth.getInstance(app).currentUser?.uid
+            runCatching { FirebaseAuth.getInstance(app).signOut() }
+            if (uid != null) {
+                privateKeys.remove(uid)
+                keyVault.remove(uid)
+            }
+        }
         prefs.edit().remove("usernames").apply()
     }
 
@@ -168,6 +244,18 @@ class AccountRepository(context: Context) {
         val snapshot = db.getReference("users/${user.uid}").get().await()
         check(snapshot.exists()) { "Профиль не найден в базе Quarta" }
         val ownerUid = db.getReference("system/ownerUid").get().await().getValue(String::class.java)
+        val jwk = snapshot.child("publicKeyJwk")
+        val publicJwkJson = if (jwk.exists()) {
+            JSONObject().apply {
+                put("kty", jwk.child("kty").getValue(String::class.java) ?: "EC")
+                put("crv", jwk.child("crv").getValue(String::class.java) ?: "P-256")
+                put("x", jwk.child("x").getValue(String::class.java).orEmpty())
+                put("y", jwk.child("y").getValue(String::class.java).orEmpty())
+                put("ext", jwk.child("ext").getValue(Boolean::class.java) ?: true)
+                put("key_ops", org.json.JSONArray())
+            }.toString()
+        } else ""
+
         return QuartaProfile(
             uid = user.uid,
             nickname = snapshot.child("nickname").getValue(String::class.java).orEmpty(),
@@ -180,6 +268,11 @@ class AccountRepository(context: Context) {
             personalChannelId = snapshot.child("personalChannelId").getValue(String::class.java).orEmpty(),
             subscription = snapshot.child("subscription").getValue(String::class.java) ?: "free",
             phoneNumber = snapshot.child("phoneNumber").getValue(String::class.java).orEmpty(),
+            publicKeyJwkJson = publicJwkJson,
+            encryptedPrivateKey = snapshot.child("encryptedPrivateKey").getValue(String::class.java).orEmpty(),
+            pbkdf2Salt = snapshot.child("pbkdf2Salt").getValue(String::class.java).orEmpty(),
+            pbkdf2Iv = snapshot.child("pbkdf2Iv").getValue(String::class.java).orEmpty(),
+            contacts = snapshot.child("contacts").children.mapNotNull { it.getValue(String::class.java) },
             isOwner = ownerUid == user.uid
         )
     }
@@ -200,6 +293,21 @@ class AccountRepository(context: Context) {
                         if (error != null) continuation.resumeWith(Result.failure(error.toException()))
                         else continuation.resume(committed && snapshot?.child("uid")?.getValue(String::class.java) == uid)
                     }
+                }
+            }, false)
+        }
+
+    private suspend fun releaseNickname(db: FirebaseDatabase, username: String, uid: String) =
+        suspendCancellableCoroutine<Unit> { continuation ->
+            db.getReference("nicknames/$username").runTransaction(object : Transaction.Handler {
+                override fun doTransaction(data: MutableData): Transaction.Result {
+                    if (data.child("uid").getValue(String::class.java) == uid) data.value = null
+                    return Transaction.success(data)
+                }
+                override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
+                    if (!continuation.isActive) return
+                    if (error != null) continuation.resumeWith(Result.failure(error.toException()))
+                    else continuation.resume(Unit)
                 }
             }, false)
         }
@@ -236,6 +344,10 @@ class AccountRepository(context: Context) {
         "profileColor" to profileColor,
         "customStatus" to null,
         "personalChannelId" to personalChannelId,
+        "publicKeyJwk" to publicKeyJwkJson.toFirebaseObject(),
+        "encryptedPrivateKey" to encryptedPrivateKey,
+        "pbkdf2Salt" to pbkdf2Salt,
+        "pbkdf2Iv" to pbkdf2Iv,
         "hideLastSeen" to false,
         "online" to true,
         "lastSeen" to System.currentTimeMillis(),
@@ -247,4 +359,14 @@ class AccountRepository(context: Context) {
         "pinnedChats" to listOf("favorites_$uid"),
         "createdAt" to System.currentTimeMillis()
     )
+
+    private fun String.toFirebaseObject(): Map<String, Any?> {
+        val json = JSONObject(this)
+        return json.keys().asSequence().associateWith { key ->
+            when (val value = json.get(key)) {
+                is org.json.JSONArray -> (0 until value.length()).map { value.get(it) }
+                else -> value
+            }
+        }
+    }
 }
