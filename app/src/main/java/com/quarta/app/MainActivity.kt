@@ -2288,6 +2288,22 @@ private fun SettingsScreen(
 
     LaunchedEffect(profile.uid) { refreshSessions() }
 
+    DisposableEffect(profile.uid, profile.nickname) {
+        val listener = accountRepository.observeSessions(
+            profile = profile,
+            onChanged = {
+                sessions = it
+                sessionsLoading = false
+                sessionsError = null
+            },
+            onError = {
+                sessionsError = it.message ?: "Не удалось обновить список сессий"
+                sessionsLoading = false
+            }
+        )
+        onDispose { listener.remove() }
+    }
+
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(18.dp))
         Text("Настройки", color = MaterialTheme.colorScheme.onSurface, fontSize = 28.sp, fontWeight = FontWeight.Bold)
@@ -2487,7 +2503,7 @@ private fun SettingsScreen(
                 Text("Удаляются только временные файлы cache/. Аккаунты, настройки и переписки не затрагиваются.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 SectionTitle("Безопасность")
                 SettingsRow(Icons.Outlined.Lock, "Пароль", "Firebase Authentication")
-                SettingsRow(Icons.Outlined.Devices, "Устройства", "Будет подключено в разделе сессий")
+                SettingsRow(Icons.Outlined.Devices, "Устройства", "Список в разделе «Аккаунты»")
             }
         }
     }
