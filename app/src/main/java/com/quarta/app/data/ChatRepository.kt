@@ -738,7 +738,12 @@ class ChatRepository(
         check(targetUid in chat.participants) { "Пользователь не состоит в группе" }
         val admins = chat.admins.toMutableSet()
         if (makeAdmin) admins.add(targetUid) else admins.remove(targetUid)
-        database.getReference("chats/${chat.id}/admins").setValue(admins.toList()).await()
+        database.getReference("chats/${chat.id}").updateChildren(
+            mapOf(
+                "admins" to admins.toList(),
+                "updatedAt" to System.currentTimeMillis()
+            )
+        ).await()
         return parseChat(database.getReference("chats/${chat.id}").get().await())
             ?: error("Не удалось обновить роли")
     }
