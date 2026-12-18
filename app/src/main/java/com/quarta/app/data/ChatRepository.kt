@@ -388,8 +388,9 @@ class ChatRepository(
     suspend fun subscribeToChannel(profile: QuartaProfile, chat: ChatItem): ChatItem {
         require(chat.type == "channel") { "Это не канал" }
         check(chat.ownerUid != profile.uid) { "Вы владелец этого канала" }
-        if (profile.subscription == "free" && !profile.isOwner) {
-            check(countJoinedRooms(profile.uid) < 100) { "Достигнут лимит в 100 групп и каналов" }
+        val joinedRoomLimit = if (profile.isOwner || profile.subscription == "super") 100 else 10
+        check(countJoinedRooms(profile.uid) < joinedRoomLimit) {
+            "Достигнут лимит в $joinedRoomLimit групп и каналов для вашего тарифа"
         }
         database.getReference("chats/${chat.id}/members/${profile.uid}").setValue(true).await()
         database.getReference("channelSubscriptions/${chat.id}/${profile.uid}").setValue(true).await()
