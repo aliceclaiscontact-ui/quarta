@@ -8,6 +8,8 @@ import com.google.firebase.database.ValueEventListener
 import com.google.firebase.database.MutableData
 import com.google.firebase.database.Transaction
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.tasks.await
 import kotlin.coroutines.resume
 import org.json.JSONArray
@@ -111,7 +113,7 @@ class ChatRepository(
         (newMembers - oldMembers).forEach { uid ->
             updates["chatMembers/$uid/$chatId"] = true
         }
-        if (updates.isNotEmpty()) database.reference.updateChildren(updates).await()
+        if (updates.isNotEmpty()) database.getReference().updateChildren(updates).await()
     }
 
     private suspend fun publishChannelIndex(chat: ChatItem) {
@@ -134,22 +136,29 @@ class ChatRepository(
     }
 
     suspend fun ensureFavorites(profile: QuartaProfile) {
-        val reference = database.getReference("chats/favorites_${profile.uid}")
-        if (reference.get().await().exists()) return
-        val now = System.currentTimeMillis()
-        reference.setValue(
-            mapOf(
-                "id" to "favorites_${profile.uid}",
-                "type" to "favorites",
-                "title" to "Избранное",
-                "description" to "Личные заметки и сохранённые сообщения",
-                "ownerUid" to profile.uid,
-                "admins" to listOf(profile.uid),
-                "participants" to listOf(profile.uid),
-                "createdAt" to now,
-                "updatedAt" to now
-            )
-        ).await()
+        val chatId = "favorites_${profile.uid}"
+        val reference = database.getReference("chats/$chatId")
+        val snapshot = reference.get().await()
+        if (!snapshot.exists()) {
+            val now = System.currentTimeMillis()
+            reference.setValue(
+                mapOf(
+                    "id" to chatId,
+                    "type" to "favorites",
+                    "title" to "Избранное",
+                    "description" to "Личные заметки и сохранённые сообщения",
+                    "ownerUid" to profile.uid,
+                    "admins" to listOf(profile.uid),
+                    "participants" to listOf(profile.uid),
+                    "members" to mapOf(profile.uid to true),
+                    "createdAt" to now,
+                    "updatedAt" to now
+                )
+            ).await()
+        } else if (!snapshot.child("members/${profile.uid}").exists()) {
+            reference.child("members/${profile.uid}").setValue(true).await()
+        }
+        database.getReference("chatMembers/${profile.uid}/$chatId").setValue(true).await()
     }
 
     fun observeChat(
@@ -433,12 +442,23 @@ class ChatRepository(
                     "id" to chatId,
                     "type" to "direct",
                     "participants" to pair,
+                    "members" to memberMap(pair),
+                    "ownerUid" to profile.uid,
+                    "admins" to pair,
                     "createdAt" to now,
                     "updatedAt" to now
                 )
             ).await()
-        } else if (existing.child("deletedFor").child(profile.uid).getValue(Boolean::class.java) == true) {
-            reference.child("deletedFor").child(profile.uid).removeValue().await()
+            syncChatMemberIndexes(chatId, emptyList(), pair)
+        } else {
+            if (existing.child("deletedFor").child(profile.uid).getValue(Boolean::class.java) == true) {
+                reference.child("deletedFor").child(profile.uid).removeValue().await()
+            }
+            // Self-heal the index for this authenticated participant on legacy chats.
+            if (existing.child("participants").children.any { it.getValue(String::class.java) == profile.uid }) {
+                reference.child("members/${profile.uid}").setValue(true).await()
+                database.getReference("chatMembers/${profile.uid}/$chatId").setValue(true).await()
+            }
         }
         return parseChat(reference.get().await()) ?: error("Не удалось открыть переписку")
     }
@@ -467,6 +487,7 @@ class ChatRepository(
                 "title" to cleanTitle,
                 "description" to description.trim(),
                 "participants" to participants,
+                "members" to memberMap(participants),
                 "ownerUid" to profile.uid,
                 "admins" to listOf(profile.uid),
                 "keyIssuerUid" to profile.uid,
@@ -476,6 +497,7 @@ class ChatRepository(
                 "updatedAt" to now
             )
         ).await()
+        syncChatMemberIndexes(chatId, emptyList(), participants)
         return parseChat(database.getReference("chats/$chatId").get().await())
             ?: error("Не удалось создать группу")
     }
@@ -525,6 +547,7 @@ class ChatRepository(
                     "nickname" to nickname,
                     "nicknameLower" to nicknameLower,
                     "participants" to listOf(profile.uid),
+                    "members" to memberMap(listOf(profile.uid)),
                     "ownerUid" to profile.uid,
                     "admins" to listOf(profile.uid),
                     "keyIssuerUid" to profile.uid,
@@ -537,8 +560,11 @@ class ChatRepository(
             runCatching { releaseChannelNickname(nicknameLower, chatId) }
             throw error
         }
-        return parseChat(database.getReference("chats/$chatId").get().await())
+        val created = parseChat(database.getReference("chats/$chatId").get().await())
             ?: error("Не удалось создать канал")
+        syncChatMemberIndexes(chatId, emptyList(), listOf(profile.uid))
+        publishChannelIndex(created)
+        return created
     }
 
     private suspend fun claimChannelNickname(nicknameLower: String, nickname: String, chatId: String): Boolean =
