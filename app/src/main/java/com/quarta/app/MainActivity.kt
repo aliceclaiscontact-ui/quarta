@@ -1486,7 +1486,7 @@ private fun RoomInfoDialog(
                                     }
                                 ) {
                                     Icon(
-                                        if (memberIsAdmin) Icons.Outlined.Shield else Icons.Outlined.ShieldPerson,
+                                        Icons.Outlined.Security,
                                         if (memberIsAdmin) "Снять права администратора" else "Назначить администратором",
                                         tint = if (memberIsAdmin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(19.dp)
