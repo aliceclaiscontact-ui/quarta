@@ -114,6 +114,12 @@ class AccountRepository(context: Context) {
         return sessionId
     }
 
+    suspend fun touchCurrentSession(profile: QuartaProfile) {
+        FirebaseDatabase.getInstance(firebaseApp(profile.nickname))
+            .getReference("sessions/${profile.uid}/${currentSessionId(profile.uid)}/lastActiveAt")
+            .setValue(System.currentTimeMillis()).await()
+    }
+
     suspend fun loadSessions(profile: QuartaProfile): List<QuartaSession> {
         val snapshot = FirebaseDatabase.getInstance(firebaseApp(profile.nickname))
             .getReference("sessions/${profile.uid}").get().await()
