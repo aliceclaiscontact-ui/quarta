@@ -324,7 +324,9 @@ class AccountRepository(context: Context) {
             }
 
             rememberAccount(username)
-            return profile.copy(isOwner = username == "quarta")
+            val createdProfile = profile.copy(isOwner = username == "quarta")
+            syncPublicProfile(createdProfile)
+            return createdProfile
         } catch (error: Throwable) {
             keyVault.remove(uid)
             privateKeys.remove(uid)
@@ -345,6 +347,7 @@ class AccountRepository(context: Context) {
         check(privateKeys.containsKey(profile.uid) || keyVault.load(profile.uid) != null) {
             "Сессия @${username} сохранена, но локальный ключ не найден. Войдите снова с паролем."
         }
+        syncPublicProfile(profile)
         registerCurrentSession(profile)
         return profile
     }
