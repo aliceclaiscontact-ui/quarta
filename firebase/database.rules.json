@@ -16,7 +16,7 @@
     },
     "nicknames": {
       "$nickname": {
-        ".read": "auth !== null",
+        ".read": true,
         ".write": "auth !== null && ((!data.exists() && newData.child('uid').val() === auth.uid) || (data.child('uid').val() === auth.uid && (!newData.exists() || newData.child('uid').val() === auth.uid)))"
       }
     },
@@ -47,6 +47,22 @@
         "$uid": {
           ".write": "auth !== null && auth.uid === $uid && root.child('chats').child($chatId).child('type').val() === 'channel' && ((newData.val() === true && root.child('chats').child($chatId).child('members').child($uid).val() === true) || (!newData.exists() && data.val() === true))",
           ".validate": "newData.val() === true"
+        }
+      }
+    },
+    "phoneIndex": {
+      "$phoneDigits": {
+        ".read": "auth !== null && (!data.exists() || data.child('uid').val() === auth.uid)",
+        ".write": "auth !== null && ((!data.exists() && newData.child('uid').val() === auth.uid && root.child('phoneProofs').child(newData.child('phoneAuthUid').val()).child(newData.child('nonce').val()).child('ownerUid').val() === auth.uid && root.child('phoneProofs').child(newData.child('phoneAuthUid').val()).child(newData.child('nonce').val()).child('number').val() === ('+' + $phoneDigits) && root.child('phoneProofs').child(newData.child('phoneAuthUid').val()).child(newData.child('nonce').val()).child('verifiedAt').val() > now - 600000) || (data.child('uid').val() === auth.uid && !newData.exists()))",
+        ".validate": "!newData.exists() || (newData.child('uid').isString() && newData.child('phoneAuthUid').isString() && newData.child('nonce').isString() && newData.child('verifiedAt').isNumber())"
+      }
+    },
+    "phoneProofs": {
+      "$phoneAuthUid": {
+        "$nonce": {
+          ".read": "auth !== null && auth.uid === data.child('ownerUid').val()",
+          ".write": "auth !== null && ((auth.uid === $phoneAuthUid && newData.child('number').val() === auth.token.phone_number && root.child('users').child(newData.child('ownerUid').val()).child('phoneChallenges').child($nonce).child('createdAt').val() > now - 600000) || (auth.uid === data.child('ownerUid').val() && !newData.exists()))",
+          ".validate": "!newData.exists() || (newData.child('ownerUid').isString() && newData.child('number').isString() && newData.child('verifiedAt').isNumber())"
         }
       }
     },

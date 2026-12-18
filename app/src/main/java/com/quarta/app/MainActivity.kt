@@ -1,10 +1,14 @@
 package com.quarta.app
 
+import android.app.Activity
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -42,6 +46,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +55,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.quarta.app.data.AccountRepository
 import com.quarta.app.data.CacheCleaner
 import com.quarta.app.data.ChatItem
@@ -322,6 +328,18 @@ private fun QuartaRoot() {
                 MainTab.Profile -> ProfileScreen(
                     profile = activeProfile,
                     repository = chatRepository,
+                    onUploadImage = { uri, target ->
+                        scope.launch {
+                            runCatching { repository.uploadProfileImage(activeProfile, uri, target) }
+                                .onSuccess {
+                                    profile = it
+                                    Toast.makeText(context, if (target == "avatar") "Фото профиля обновлено" else "Обложка профиля обновлена", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "Не удалось загрузить изображение", Toast.LENGTH_LONG).show()
+                                }
+                        }
+                    },
                     onSave = { draft ->
                         scope.launch {
                             runCatching {
@@ -351,6 +369,7 @@ private fun QuartaRoot() {
                     profile = profile!!,
                     accounts = savedAccounts,
                     accountRepository = repository,
+                    onProfileUpdated = { profile = it },
                     themeMode = themeMode,
                     paletteId = paletteId,
                     onThemeModeChange = ::changeThemeMode,
@@ -1961,9 +1980,16 @@ private fun SearchScreen() {
 private fun ProfileScreen(
     profile: QuartaProfile,
     repository: ChatRepository,
-    onSave: (ProfileEditDraft) -> Unit
+    onSave: (ProfileEditDraft) -> Unit,
+    onUploadImage: (Uri, String) -> Unit
 ) {
     var editorOpen by remember { mutableStateOf(false) }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri?.let { onUploadImage(it, "avatar") }
+    }
+    val bannerPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri?.let { onUploadImage(it, "banner") }
+    }
     var channels by remember(profile.uid) { mutableStateOf(emptyList<ChatItem>()) }
     val bannerColor = remember(profile.profileColor) {
         runCatching { Color(AndroidColor.parseColor(profile.profileColor)) }
@@ -1980,8 +2006,22 @@ private fun ProfileScreen(
             Spacer(Modifier.height(16.dp))
             Box(
                 Modifier.fillMaxWidth().height(148.dp).clip(RoundedCornerShape(30.dp))
-                    .background(Brush.linearGradient(listOf(bannerColor, bannerColor.copy(alpha = 0.82f), Color(0xFF2D2843))))
-            )
+            ) {
+                if (profile.bannerUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = profile.bannerUrl,
+                        contentDescription = "Обложка профиля",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    Box(
+                        Modifier.fillMaxSize().background(
+                            Brush.linearGradient(listOf(bannerColor, bannerColor.copy(alpha = 0.82f), Color(0xFF2D2843)))
+                        )
+                    )
+                }
+            }
             Row(
                 Modifier.fillMaxWidth().offset(y = (-42).dp).padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.Bottom,
@@ -1992,7 +2032,16 @@ private fun ProfileScreen(
                         .padding(4.dp).clip(CircleShape).background(Color(0xFF29263A)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(profile.displayName.take(1).uppercase(), color = MaterialTheme.colorScheme.onSurface, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+                    if (profile.avatarUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = profile.avatarUrl,
+                            contentDescription = "Фото профиля",
+                            modifier = Modifier.fillMaxSize().clip(CircleShape),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Text(profile.displayName.take(1).uppercase(), color = MaterialTheme.colorScheme.onSurface, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 if (profile.isOwner) BadgePill("QUARTA OWNER")
                 else if (profile.subscription != "free") BadgePill(profile.subscription.uppercase())
@@ -2058,6 +2107,8 @@ private fun ProfileScreen(
         ProfileEditorDialog(
             profile = profile,
             channels = channels,
+            onPickAvatar = { avatarPicker.launch("image/*") },
+            onPickBanner = { bannerPicker.launch("image/*") },
             onDismiss = { editorOpen = false },
             onSave = { draft ->
                 onSave(draft)
@@ -2089,6 +2140,8 @@ private fun ProfileField(label: String, value: String) {
 private fun ProfileEditorDialog(
     profile: QuartaProfile,
     channels: List<ChatItem>,
+    onPickAvatar: () -> Unit,
+    onPickBanner: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (ProfileEditDraft) -> Unit
 ) {
@@ -2116,6 +2169,24 @@ private fun ProfileEditorDialog(
                 Modifier.fillMaxWidth().heightIn(max = 540.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
+                SectionTitle("Фотографии")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onPickAvatar, modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp)) {
+                        Icon(Icons.Outlined.AccountCircle, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Аватар", fontSize = 11.sp)
+                    }
+                    OutlinedButton(onClick = onPickBanner, modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp)) {
+                        Icon(Icons.Outlined.Image, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Обложка", fontSize = 11.sp)
+                    }
+                }
+                Text(
+                    "Загрузка использует unsigned Cloudinary preset quartamedia. Сначала укажи Cloud Name в Настройки → Данные.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 10.sp
+                )
                 QInput(first, { first = it }, "Имя")
                 QInput(last, { last = it }, "Фамилия")
                 OutlinedTextField(
@@ -2263,6 +2334,7 @@ private fun SettingsScreen(
     profile: QuartaProfile,
     accounts: List<String>,
     accountRepository: AccountRepository,
+    onProfileUpdated: (QuartaProfile) -> Unit,
     themeMode: String,
     paletteId: String,
     onThemeModeChange: (String) -> Unit,
@@ -2280,6 +2352,8 @@ private fun SettingsScreen(
     var sessionsLoading by remember { mutableStateOf(true) }
     var sessionsError by remember { mutableStateOf<String?>(null) }
     var sessionToRevoke by remember { mutableStateOf<QuartaSession?>(null) }
+    var identityDialogOpen by remember { mutableStateOf(false) }
+    var cloudName by remember { mutableStateOf(accountRepository.mediaCloudName()) }
     val currentSessionId = accountRepository.currentSessionId(profile.uid)
 
     fun refreshSessions() {
@@ -2313,7 +2387,10 @@ private fun SettingsScreen(
         onDispose { listener.remove() }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal = 20.dp)) {
+    Column(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 20.dp).verticalScroll(rememberScrollState())
+    ) {
         Spacer(Modifier.height(18.dp))
         Text("Настройки", color = MaterialTheme.colorScheme.onSurface, fontSize = 28.sp, fontWeight = FontWeight.Bold)
         Text("Оформление, безопасность и устройство", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
@@ -2343,7 +2420,16 @@ private fun SettingsScreen(
                 }
                 Text("До 5 аккаунтов на одном устройстве. У каждого аккаунта собственная Firebase-сессия.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 SectionTitle("Данные аккаунта")
-                SettingsRow(Icons.Outlined.AlternateEmail, "Имя пользователя", "@${profile.nickname}")
+                SettingsRow(Icons.Outlined.AlternateEmail, "Основное имя", "@${profile.nickname}")
+                OutlinedButton(
+                    onClick = { identityDialogOpen = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(Icons.Outlined.Badge, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Имена и номера телефона")
+                }
                 SettingsRow(Icons.Outlined.PhoneIphone, "Номер телефона", profile.phoneNumber.ifBlank { "Не привязан" })
                 Text("Номер телефона будет добавляться только после SMS-подтверждения. Неподтверждённые номера не сохраняются.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2510,11 +2596,41 @@ private fun SettingsScreen(
                     Text("Очистить кеш")
                 }
                 Text("Удаляются только временные файлы cache/. Аккаунты, настройки и переписки не затрагиваются.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                SectionTitle("Загрузка фотографий профиля")
+                OutlinedTextField(
+                    value = cloudName,
+                    onValueChange = { cloudName = it.trim() },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Cloudinary Cloud Name") },
+                    supportingText = { Text("Используется unsigned preset quartamedia. API Secret не нужен и не хранится.") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                Button(
+                    onClick = {
+                        scope.launch {
+                            runCatching { accountRepository.saveMediaCloudName(cloudName) }
+                                .onSuccess { Toast.makeText(context, "Настройки загрузки сохранены", Toast.LENGTH_SHORT).show() }
+                                .onFailure { Toast.makeText(context, it.message ?: "Некорректное имя", Toast.LENGTH_LONG).show() }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) { Text("Сохранить Cloud Name") }
                 SectionTitle("Безопасность")
                 SettingsRow(Icons.Outlined.Lock, "Пароль", "Firebase Authentication")
                 SettingsRow(Icons.Outlined.Devices, "Устройства", "Список в разделе «Аккаунты»")
             }
         }
+    }
+
+    if (identityDialogOpen) {
+        AccountIdentityDialog(
+            profile = profile,
+            repository = accountRepository,
+            onDismiss = { identityDialogOpen = false },
+            onProfileUpdated = onProfileUpdated
+        )
     }
 
     sessionToRevoke?.let { session ->
@@ -2543,6 +2659,261 @@ private fun SettingsScreen(
             dismissButton = { TextButton(onClick = { sessionToRevoke = null }) { Text("Отмена") } }
         )
     }
+}
+
+@Composable
+private fun AccountIdentityDialog(
+    profile: QuartaProfile,
+    repository: AccountRepository,
+    onDismiss: () -> Unit,
+    onProfileUpdated: (QuartaProfile) -> Unit
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val scope = rememberCoroutineScope()
+    var usernames by remember(profile.uid) { mutableStateOf(profile.usernames.ifEmpty { listOf(profile.nickname) }) }
+    var phoneNumbers by remember(profile.uid) { mutableStateOf(profile.phoneNumbers) }
+    var newUsername by remember { mutableStateOf("") }
+    var phoneInput by remember { mutableStateOf("") }
+    var verificationId by remember { mutableStateOf<String?>(null) }
+    var phoneChallengeNonce by remember { mutableStateOf<String?>(null) }
+    var smsCode by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(profile.uid) {
+        runCatching { repository.loadUsernames(profile) }
+            .onSuccess { usernames = it }
+            .onFailure { message = it.message }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Имена и номера") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Дополнительные имена", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    "Все имена ведут к одному аккаунту и позволяют входить с тем же паролем. Основное имя нельзя удалить.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+                usernames.forEach { name ->
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(14.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("@$name", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                            if (name == profile.nickname) {
+                                Text("Основное", color = MaterialTheme.colorScheme.primary, fontSize = 10.sp)
+                            } else {
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            runCatching { repository.removeUsername(profile, name) }
+                                                .onSuccess {
+                                                    usernames = it
+                                                    onProfileUpdated(profile.copy(usernames = it))
+                                                    Toast.makeText(context, "Имя удалено", Toast.LENGTH_SHORT).show()
+                                                }
+                                                .onFailure { message = it.message ?: "Не удалось удалить имя" }
+                                            busy = false
+                                        }
+                                    },
+                                    enabled = !busy
+                                ) { Icon(Icons.Outlined.Close, "Удалить имя", tint = MaterialTheme.colorScheme.error) }
+                            }
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = newUsername,
+                        onValueChange = { newUsername = it.take(16).removePrefix("@") },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Новое имя") },
+                        leadingIcon = { Text("@") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(15.dp)
+                    )
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                runCatching { repository.addUsername(profile, newUsername) }
+                                    .onSuccess {
+                                        usernames = it
+                                        newUsername = ""
+                                        onProfileUpdated(profile.copy(usernames = it))
+                                        message = "Дополнительное имя добавлено"
+                                    }
+                                    .onFailure { message = it.message ?: "Не удалось добавить имя" }
+                                busy = false
+                            }
+                        },
+                        enabled = !busy && newUsername.isNotBlank()
+                    ) { Icon(Icons.Outlined.AddCircle, "Добавить имя", tint = MaterialTheme.colorScheme.primary) }
+                }
+
+                HorizontalDivider()
+                Text("Подтверждённые номера телефона", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    "Каждый номер подтверждается отдельным SMS. Номера хранятся приватно в профиле и не публикуются в открытой карточке.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+                phoneNumbers.forEach { number ->
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(14.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.VerifiedUser, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(number, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        runCatching { repository.removePhoneNumber(profile.copy(phoneNumbers = phoneNumbers), number) }
+                                            .onSuccess {
+                                                phoneNumbers = it.phoneNumbers
+                                                onProfileUpdated(it)
+                                                message = "Номер отвязан"
+                                            }
+                                            .onFailure { message = it.message ?: "Не удалось отвязать номер" }
+                                        busy = false
+                                    }
+                                },
+                                enabled = !busy
+                            ) { Icon(Icons.Outlined.RemoveCircleOutline, "Отвязать номер", tint = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = phoneInput,
+                    onValueChange = { phoneInput = it.take(20) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Номер в международном формате") },
+                    placeholder = { Text("+995…") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(15.dp)
+                )
+                if (verificationId == null) {
+                    Button(
+                        onClick = {
+                            val currentActivity = activity
+                            if (currentActivity == null) {
+                                message = "Не удалось получить Activity для SMS-подтверждения"
+                            } else {
+                                busy = true
+                                scope.launch {
+                                    val nonceResult = runCatching { repository.createPhoneChallenge(profile) }
+                                    nonceResult.onFailure {
+                                        busy = false
+                                        message = it.message ?: "Не удалось начать подтверждение"
+                                    }.onSuccess { nonce ->
+                                        phoneChallengeNonce = nonce
+                                        repository.requestPhoneVerification(
+                                            currentActivity,
+                                            phoneInput,
+                                            onCodeSent = {
+                                                verificationId = it
+                                                busy = false
+                                                message = "Код отправлен. Проверь SMS."
+                                            },
+                                            onAutoVerified = { credential ->
+                                                scope.launch {
+                                                    busy = true
+                                                    runCatching { repository.verifyPhoneCredential(profile, credential, nonce) }
+                                                        .onSuccess {
+                                                            phoneNumbers = it.phoneNumbers
+                                                            onProfileUpdated(it)
+                                                            phoneChallengeNonce = null
+                                                            message = "Номер автоматически подтверждён"
+                                                        }
+                                                        .onFailure { message = it.message ?: "Не удалось подтвердить номер" }
+                                                    busy = false
+                                                }
+                                            },
+                                            onFailure = { failure ->
+                                                scope.launch { runCatching { repository.cancelPhoneChallenge(profile, nonce) } }
+                                                phoneChallengeNonce = null
+                                                busy = false
+                                                message = failure.message ?: "Не удалось отправить SMS"
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !busy && phoneInput.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(15.dp)
+                    ) {
+                        Icon(Icons.Outlined.Sms, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (busy) "Отправляем…" else "Отправить код")
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = smsCode,
+                        onValueChange = { smsCode = it.filter(Char::isDigit).take(6) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Код из SMS") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(15.dp)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val nonce = phoneChallengeNonce
+                                if (nonce != null) scope.launch { runCatching { repository.cancelPhoneChallenge(profile, nonce) } }
+                                verificationId = null
+                                phoneChallengeNonce = null
+                                smsCode = ""
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Изменить номер") }
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    runCatching { repository.verifyPhoneCode(profile, verificationId.orEmpty(), smsCode, phoneChallengeNonce.orEmpty()) }
+                                        .onSuccess {
+                                            phoneNumbers = it.phoneNumbers
+                                            onProfileUpdated(it)
+                                            verificationId = null
+                                            phoneChallengeNonce = null
+                                            smsCode = ""
+                                            phoneInput = ""
+                                            message = "Номер подтверждён и привязан"
+                                        }
+                                        .onFailure { message = it.message ?: "Неверный код" }
+                                    busy = false
+                                }
+                            },
+                            enabled = !busy && smsCode.length == 6,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Подтвердить") }
+                    }
+                }
+
+                message?.let {
+                    Text(it, color = if (it.contains("не удалось") || it.contains("Неверный") || it.contains("уже привязан")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, fontSize = 11.sp)
+                }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val nonce = phoneChallengeNonce
+                    if (nonce != null) scope.launch { runCatching { repository.cancelPhoneChallenge(profile, nonce) } }
+                    onDismiss()
+                }
+            ) { Text("Готово") }
+        }
+    )
 }
 
 @Composable
