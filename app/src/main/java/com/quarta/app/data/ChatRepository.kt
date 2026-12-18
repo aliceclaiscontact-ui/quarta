@@ -531,7 +531,7 @@ class ChatRepository(
         check(ownedChannels < maxOwned) { "Достигнут лимит каналов для вашего тарифа: $maxOwned" }
 
         val chatId = "channel_${UUID.randomUUID().toString().replace("-", "").take(20)}"
-        check(claimChannelNickname(nicknameLower, nickname, chatId)) { "Этот @username уже занят каналом" }
+        var handleClaimed = false
         try {
             val key = E2eeCrypto.generateChatKeyBase64()
             val wrappedKeys = wrapKeyForParticipants(profile, listOf(profile.uid), key)
@@ -554,16 +554,22 @@ class ChatRepository(
                     "updatedAt" to now
                 )
             ).await()
+            handleClaimed = claimChannelNickname(nicknameLower, nickname, chatId)
+            check(handleClaimed) { "Этот @username уже занят каналом" }
             database.getReference("channelSubscriptions/$chatId/${profile.uid}").setValue(true).await()
+            syncChatMemberIndexes(chatId, emptyList(), listOf(profile.uid))
+            val created = parseChat(database.getReference("chats/$chatId").get().await())
+                ?: error("Не удалось создать канал")
+            publishChannelIndex(created)
+            return created
         } catch (error: Throwable) {
-            runCatching { releaseChannelNickname(nicknameLower, chatId) }
+            if (handleClaimed) runCatching { releaseChannelNickname(nicknameLower, chatId) }
+            runCatching { database.getReference("publicChannels/$chatId").removeValue().await() }
+            runCatching { database.getReference("channelSubscriptions/$chatId").removeValue().await() }
+            runCatching { database.getReference("chatMembers/${profile.uid}/$chatId").removeValue().await() }
+            runCatching { database.getReference("chats/$chatId").removeValue().await() }
             throw error
         }
-        val created = parseChat(database.getReference("chats/$chatId").get().await())
-            ?: error("Не удалось создать канал")
-        syncChatMemberIndexes(chatId, emptyList(), listOf(profile.uid))
-        publishChannelIndex(created)
-        return created
     }
 
     private suspend fun claimChannelNickname(nicknameLower: String, nickname: String, chatId: String): Boolean =
@@ -958,12 +964,23 @@ class ChatRepository(
     private fun parseChat(snapshot: DataSnapshot): ChatItem? {
         val id = snapshot.key ?: return null
         val type = snapshot.child("type").getValue(String::class.java) ?: return null
+        val indexedMembers = snapshot.child("members").children
+            .filter { it.getValue(Boolean::class.java) == true }
+            .mapNotNull { it.key }
+            .toSet()
+        val legacyParticipants = snapshot.child("participants").children
+            .mapNotNull { it.getValue(String::class.java) }
+        val participants = if (type == "channel" && indexedMembers.isNotEmpty()) {
+            indexedMembers.toList()
+        } else {
+            legacyParticipants
+        }
         return ChatItem(
             id = id,
             type = type,
             title = snapshot.child("title").getValue(String::class.java).orEmpty(),
             description = snapshot.child("description").getValue(String::class.java).orEmpty(),
-            participants = snapshot.child("participants").children.mapNotNull { it.getValue(String::class.java) },
+            participants = participants,
             ownerUid = snapshot.child("ownerUid").getValue(String::class.java).orEmpty(),
             admins = snapshot.child("admins").children.mapNotNull { it.getValue(String::class.java) },
             updatedAt = snapshot.child("updatedAt").getValue(Long::class.java) ?: 0L,
@@ -991,13 +1008,7 @@ class ChatRepository(
                     members = members
                 )
             }.toMap(),
-            memberUids = snapshot.child("members").children
-                .filter { it.getValue(Boolean::class.java) == true }
-                .mapNotNull { it.key }
-                .toSet()
-                .ifEmpty {
-                    snapshot.child("participants").children.mapNotNull { it.getValue(String::class.java) }.toSet()
-                }
+            memberUids = indexedMembers.ifEmpty { legacyParticipants.toSet() }
         )
     }
 
