@@ -57,13 +57,24 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val QViolet = Color(0xFFB9ACFF)
-private val QDark = Color(0xFF111018)
-private val QSurface = Color(0xFF1B1924)
-private val QCard = Color(0xFF24212F)
-private val QMuted = Color(0xFFB8B2C6)
-private val QText = Color(0xFFF3F0FA)
-private val QLine = Color(0xFF3B3748)
+private object QuartaThemeState {
+    var mode by mutableStateOf("dark")
+    var palette by mutableStateOf("violet")
+}
+
+private val QUARTA_PALETTE_COLORS = mapOf(
+    "violet" to Color(0xFFB9ACFF),
+    "ocean" to Color(0xFF7FD2E6),
+    "emerald" to Color(0xFF83D9B6),
+    "rose" to Color(0xFFE8A2C8),
+    "amber" to Color(0xFFF1C57C),
+    "crimson" to Color(0xFFEA8F9D),
+    "cyan" to Color(0xFF70D6E9),
+    "indigo" to Color(0xFF9FA8FF),
+    "lime" to Color(0xFFB8D973),
+    "sakura" to Color(0xFFF1AFD1)
+)
+
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,20 +85,44 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun QuartaTheme(content: @Composable () -> Unit) {
-    val colors = darkColorScheme(
-        primary = QViolet,
-        onPrimary = Color(0xFF28176D),
-        primaryContainer = Color(0xFF3D2D77),
-        onPrimaryContainer = Color(0xFFE8E1FF),
-        secondary = Color(0xFFD3C5EA),
-        background = QDark,
-        surface = QSurface,
-        surfaceVariant = QCard,
-        onSurface = QText,
-        onSurfaceVariant = QMuted,
-        outline = QLine,
-        error = Color(0xFFFFB4AB)
-    )
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val dark = when (QuartaThemeState.mode) {
+        "light" -> false
+        "system" -> systemDark
+        else -> true
+    }
+    val primary = QUARTA_PALETTE_COLORS[QuartaThemeState.palette] ?: QUARTA_PALETTE_COLORS.getValue("violet")
+    val colors = if (dark) {
+        darkColorScheme(
+            primary = primary,
+            onPrimary = Color(0xFF241A3F),
+            primaryContainer = primary.copy(alpha = 0.24f),
+            onPrimaryContainer = Color(0xFFF5F0FF),
+            secondary = primary.copy(alpha = 0.78f),
+            background = Color(0xFF111018),
+            surface = Color(0xFF1B1924),
+            surfaceVariant = Color(0xFF24212F),
+            onSurface = Color(0xFFF3F0FA),
+            onSurfaceVariant = Color(0xFFB8B2C6),
+            outline = Color(0xFF3B3748),
+            error = Color(0xFFFFB4AB)
+        )
+    } else {
+        lightColorScheme(
+            primary = primary,
+            onPrimary = Color(0xFFFFFFFF),
+            primaryContainer = primary.copy(alpha = 0.22f),
+            onPrimaryContainer = Color(0xFF211832),
+            secondary = primary.copy(alpha = 0.82f),
+            background = Color(0xFFF7F5FA),
+            surface = Color(0xFFFFFBFF),
+            surfaceVariant = Color(0xFFEDE9F2),
+            onSurface = Color(0xFF201C27),
+            onSurfaceVariant = Color(0xFF625C6B),
+            outline = Color(0xFFD4CFDA),
+            error = Color(0xFFBA1A1A)
+        )
+    }
     MaterialTheme(colorScheme = colors, typography = Typography(), content = content)
 }
 
@@ -104,6 +139,30 @@ private fun QuartaRoot() {
     val context = LocalContext.current
     val repository = remember { AccountRepository(context) }
     val scope = rememberCoroutineScope()
+    val themePrefs = remember {
+        context.getSharedPreferences("quarta_appearance", android.content.Context.MODE_PRIVATE)
+    }
+    var themeMode by remember { mutableStateOf(QuartaThemeState.mode) }
+    var paletteId by remember { mutableStateOf(QuartaThemeState.palette) }
+
+    LaunchedEffect(Unit) {
+        themeMode = themePrefs.getString("theme_mode", "dark") ?: "dark"
+        paletteId = themePrefs.getString("palette_id", "violet") ?: "violet"
+        QuartaThemeState.mode = themeMode
+        QuartaThemeState.palette = paletteId
+    }
+
+    fun changeThemeMode(value: String) {
+        themeMode = value
+        QuartaThemeState.mode = value
+        themePrefs.edit().putString("theme_mode", value).apply()
+    }
+
+    fun changePalette(value: String) {
+        paletteId = value
+        QuartaThemeState.palette = value
+        themePrefs.edit().putString("palette_id", value).apply()
+    }
     var profile by remember { mutableStateOf<QuartaProfile?>(null) }
     var savedAccounts by remember { mutableStateOf(repository.savedAccounts()) }
     var loading by remember { mutableStateOf(false) }
@@ -155,9 +214,9 @@ private fun QuartaRoot() {
     var pendingChat by remember { mutableStateOf<ChatItem?>(null) }
 
     Scaffold(
-        containerColor = QDark,
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar(containerColor = QSurface, contentColor = QText, tonalElevation = 0.dp) {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface, tonalElevation = 0.dp) {
                 MainTab.entries.forEach { item ->
                     val selected = tab == item
                     val iconScale by animateFloatAsState(
@@ -173,11 +232,11 @@ private fun QuartaRoot() {
                         },
                         label = { Text(item.title, fontSize = 10.sp) },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = QViolet,
-                            selectedTextColor = QViolet,
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
                             indicatorColor = Color(0xFF352D4B),
-                            unselectedIconColor = QMuted,
-                            unselectedTextColor = QMuted
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     )
                 }
@@ -232,6 +291,10 @@ private fun QuartaRoot() {
                 MainTab.Settings -> SettingsScreen(
                     profile = profile!!,
                     accounts = savedAccounts,
+                    themeMode = themeMode,
+                    paletteId = paletteId,
+                    onThemeModeChange = ::changeThemeMode,
+                    onPaletteChange = ::changePalette,
                     onAddAccount = { addAccountDialog = true },
                     onSwitchAccount = { name -> launchAccountTask { repository.switchTo(name) } },
                     onSignOut = {
@@ -281,15 +344,15 @@ private fun AuthScreen(
     var firstName by rememberSaveable { mutableStateOf("") }
     var lastName by rememberSaveable { mutableStateOf("") }
 
-    Box(Modifier.fillMaxSize().background(QDark).padding(24.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(24.dp), contentAlignment = Alignment.Center) {
         Column(verticalArrangement = Arrangement.spacedBy(15.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 Modifier.size(72.dp).clip(RoundedCornerShape(24.dp))
                     .background(Brush.linearGradient(listOf(Color(0xFF7664D8), Color(0xFF342B58)))),
                 contentAlignment = Alignment.Center
             ) { Text("Q", color = Color.White, fontSize = 35.sp, fontWeight = FontWeight.Black) }
-            Text("quarta", fontSize = 31.sp, fontWeight = FontWeight.Bold, color = QText)
-            Text(if (register) "Создание аккаунта" else "Рады снова видеть", color = QMuted)
+            Text("quarta", fontSize = 31.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            Text(if (register) "Создание аккаунта" else "Рады снова видеть", color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (register) {
                 QInput(firstName, { firstName = it }, "Имя")
                 QInput(lastName, { lastName = it }, "Фамилия")
@@ -314,7 +377,7 @@ private fun AuthScreen(
             TextButton(onClick = { register = !register }) {
                 Text(if (register) "Уже есть аккаунт? Войти" else "Создать новый аккаунт")
             }
-            Text("До 5 аккаунтов на одном устройстве", color = QMuted, fontSize = 11.sp)
+            Text("До 5 аккаунтов на одном устройстве", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
         }
     }
 }
@@ -352,15 +415,15 @@ private fun ContactsScreen(
 
     LaunchedEffect(profile.uid) { refresh() }
 
-    Column(Modifier.fillMaxSize().background(QDark).padding(horizontal = 20.dp)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Контакты", color = QText, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                Text("${contacts.size} сохранённых", color = QMuted, fontSize = 12.sp)
+                Text("Контакты", color = MaterialTheme.colorScheme.onSurface, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Text("${contacts.size} сохранённых", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             }
             IconButton(onClick = { refresh() }) {
-                Icon(Icons.Outlined.Refresh, "Обновить", tint = QViolet)
+                Icon(Icons.Outlined.Refresh, "Обновить", tint = MaterialTheme.colorScheme.primary)
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -374,19 +437,19 @@ private fun ContactsScreen(
             }
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 items(contacts, key = { it.uid }) { contact ->
-                    Surface(color = QCard, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF39324F)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(contact.firstName.firstOrNull()?.uppercase() ?: "Q", color = QText, fontWeight = FontWeight.Bold)
+                                Text(contact.firstName.firstOrNull()?.uppercase() ?: "Q", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
                             }
                             Spacer(Modifier.width(11.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(contact.displayName, color = QText, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Text("@${contact.nickname}", color = QMuted, fontSize = 11.sp)
-                                if (contact.bio.isNotBlank()) Text(contact.bio, color = QMuted, fontSize = 11.sp, maxLines = 1)
+                                Text(contact.displayName, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text("@${contact.nickname}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                                if (contact.bio.isNotBlank()) Text(contact.bio, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
                             }
                             FilledTonalIconButton(
                                 onClick = {
@@ -464,18 +527,18 @@ private fun ChatsScreen(
         label = "chat-navigation"
     ) { chat ->
         if (chat == null) {
-            Column(Modifier.fillMaxSize().background(QDark).padding(horizontal = 20.dp)) {
+            Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal = 20.dp)) {
                 Spacer(Modifier.height(18.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Quarta", color = QText, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                        Text("Привет, ${profile.firstName}", color = QMuted, fontSize = 13.sp)
+                        Text("Quarta", color = MaterialTheme.colorScheme.onSurface, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        Text("Привет, ${profile.firstName}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     }
                     IconButton(onClick = onFindPeople) {
-                        Icon(Icons.Outlined.EditNote, "Найти собеседника", tint = QViolet)
+                        Icon(Icons.Outlined.EditNote, "Найти собеседника", tint = MaterialTheme.colorScheme.primary)
                     }
                     IconButton(onClick = { showCreateRoom = true }) {
-                        Icon(Icons.Outlined.Add, "Создать группу или канал", tint = QViolet)
+                        Icon(Icons.Outlined.Add, "Создать группу или канал", tint = MaterialTheme.colorScheme.primary)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -599,7 +662,7 @@ private fun NewRoomDialog(
                     shape = RoundedCornerShape(16.dp)
                 )
                 if (roomType == "group") {
-                    Text("Участники", color = QText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Участники", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
@@ -609,13 +672,13 @@ private fun NewRoomDialog(
                         shape = RoundedCornerShape(16.dp)
                     )
                     if (selectedMembers.isNotEmpty()) {
-                        Text("Выбрано: ${selectedMembers.size}", color = QViolet, fontSize = 12.sp)
+                        Text("Выбрано: ${selectedMembers.size}", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                         selectedMembers.values.forEach { member ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("@${member.nickname}", color = QText, modifier = Modifier.weight(1f), fontSize = 12.sp)
+                                Text("@${member.nickname}", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f), fontSize = 12.sp)
                                 IconButton(onClick = {
                                     selectedMembers = selectedMembers - member.uid
-                                }) { Icon(Icons.Outlined.Close, "Убрать", tint = QMuted) }
+                                }) { Icon(Icons.Outlined.Close, "Убрать", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                     }
@@ -629,8 +692,8 @@ private fun NewRoomDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(user.displayName, color = QText, fontSize = 13.sp)
-                                    Text("@${user.nickname}", color = QMuted, fontSize = 11.sp)
+                                    Text(user.displayName, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
+                                    Text("@${user.nickname}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                                 }
                                 Checkbox(
                                     checked = selectedMembers.containsKey(user.uid),
@@ -642,9 +705,9 @@ private fun NewRoomDialog(
                             }
                         }
                     }
-                    Text("Участники получат отдельный зашифрованный ключ комнаты.", color = QMuted, fontSize = 11.sp)
+                    Text("Участники получат отдельный зашифрованный ключ комнаты.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 } else {
-                    Text("Канал создаётся с вами в качестве владельца и администратора. Публикация разрешена только администраторам.", color = QMuted, fontSize = 11.sp)
+                    Text("Канал создаётся с вами в качестве владельца и администратора. Публикация разрешена только администраторам.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 }
                 if (error != null) {
                     Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
@@ -685,7 +748,7 @@ private fun NewRoomDialog(
 private fun ChatListCard(chat: ChatItem, title: String, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        color = QCard,
+        color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -700,11 +763,11 @@ private fun ChatListCard(chat: ChatItem, title: String, onClick: () -> Unit) {
                     "channel" -> Icons.Outlined.Campaign
                     else -> Icons.Outlined.PersonOutline
                 }
-                Icon(icon, null, tint = QViolet, modifier = Modifier.size(23.dp))
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, color = QText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
+                Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
                 Text(
                     when (chat.type) {
                         "favorites" -> "Личные заметки и сохранённые сообщения"
@@ -712,12 +775,12 @@ private fun ChatListCard(chat: ChatItem, title: String, onClick: () -> Unit) {
                         "channel" -> "Канал Quarta"
                         else -> "Личная переписка"
                     },
-                    color = QMuted,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     maxLines = 1
                 )
             }
-            Icon(Icons.Outlined.ChevronRight, null, tint = QMuted, modifier = Modifier.size(20.dp))
+            Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -760,14 +823,14 @@ private fun ChatRoomScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(QDark)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
-            Modifier.fillMaxWidth().background(QSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "Назад", tint = QText) }
+            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "Назад", tint = MaterialTheme.colorScheme.onSurface) }
             Column(Modifier.weight(1f)) {
-                Text(title, color = QText, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
+                Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
                 Text(
                     when (chat.type) {
                         "favorites" -> "Только вы"
@@ -775,11 +838,11 @@ private fun ChatRoomScreen(
                         "channel" -> "Канал"
                         else -> "Сквозное шифрование"
                     },
-                    color = QMuted,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp
                 )
             }
-            IconButton(onClick = { showRoomInfo = true }) { Icon(Icons.Outlined.MoreVert, "Информация о беседе", tint = QText) }
+            IconButton(onClick = { showRoomInfo = true }) { Icon(Icons.Outlined.MoreVert, "Информация о беседе", tint = MaterialTheme.colorScheme.onSurface) }
         }
 
         if (error != null) {
@@ -803,7 +866,7 @@ private fun ChatRoomScreen(
                         horizontalArrangement = if (own) Arrangement.End else Arrangement.Start
                     ) {
                         Surface(
-                            color = if (own) Color(0xFF40365E) else QCard,
+                            color = if (own) Color(0xFF40365E) else MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(
                                 topStart = 20.dp,
                                 topEnd = 20.dp,
@@ -813,11 +876,11 @@ private fun ChatRoomScreen(
                             modifier = Modifier.widthIn(max = 310.dp)
                         ) {
                             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                Text(item.text, color = QText, fontSize = 14.sp)
+                                Text(item.text, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(item.message.createdAt)),
-                                    color = QMuted,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 10.sp,
                                     modifier = Modifier.align(Alignment.End)
                                 )
@@ -828,7 +891,7 @@ private fun ChatRoomScreen(
             }
         }
 
-        Surface(color = QSurface, tonalElevation = 2.dp) {
+        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Bottom
@@ -941,10 +1004,10 @@ private fun RoomInfoDialog(
                         modifier = Modifier.size(37.dp)
                     )
                 }
-                Text(title, color = QText, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                Text(subtitle, color = QMuted, fontSize = 12.sp)
+                Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 if (chat.description.isNotBlank()) {
-                    Text(chat.description, color = QText, fontSize = 13.sp)
+                    Text(chat.description, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
                 }
                 if (chat.type == "group" || chat.type == "channel") {
                     ProfileField("Участники", memberCount.toString())
@@ -1030,13 +1093,13 @@ private fun AddMembersDialog(
                     shape = RoundedCornerShape(16.dp)
                 )
                 if (selected.isNotEmpty()) {
-                    Text("Выбрано: ${selected.size}", color = QViolet, fontSize = 12.sp)
+                    Text("Выбрано: ${selected.size}", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                 }
                 results.forEach { user ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(user.displayName, color = QText, fontSize = 13.sp)
-                            Text("@${user.nickname}", color = QMuted, fontSize = 11.sp)
+                            Text(user.displayName, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
+                            Text("@${user.nickname}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                         }
                         Checkbox(
                             checked = selected.containsKey(user.uid),
@@ -1047,7 +1110,7 @@ private fun AddMembersDialog(
                     }
                 }
                 if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                Text("Новые участники получат персонально зашифрованную копию ключа комнаты.", color = QMuted, fontSize = 11.sp)
+                Text("Новые участники получат персонально зашифрованную копию ключа комнаты.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
             }
         },
         confirmButton = {
@@ -1109,9 +1172,9 @@ private fun SearchScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(QDark).padding(horizontal = 20.dp)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(18.dp))
-        Text("Поиск", color = QText, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Text("Поиск", color = MaterialTheme.colorScheme.onSurface, fontSize = 28.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(14.dp))
         OutlinedTextField(
             value = query,
@@ -1138,7 +1201,7 @@ private fun SearchScreen(
             results.isEmpty() -> EmptyState(Icons.Outlined.PersonSearch, "Ничего не найдено", "Проверьте написание @username.")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 items(results, key = { it.uid }) { user ->
-                    Surface(color = QCard, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                         Row(
                             Modifier.padding(13.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1147,19 +1210,19 @@ private fun SearchScreen(
                                 Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF39324F)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(user.firstName.firstOrNull()?.uppercase() ?: "Q", color = QText, fontWeight = FontWeight.Bold)
+                                Text(user.firstName.firstOrNull()?.uppercase() ?: "Q", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
                             }
                             Spacer(Modifier.width(11.dp))
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(user.displayName, color = QText, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text(user.displayName, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     if (user.verified) {
                                         Spacer(Modifier.width(4.dp))
-                                        Icon(Icons.Outlined.Verified, null, tint = QViolet, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Outlined.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
                                     }
                                 }
-                                Text("@${user.nickname}", color = QMuted, fontSize = 11.sp)
-                                if (user.bio.isNotBlank()) Text(user.bio, color = QMuted, fontSize = 11.sp, maxLines = 1)
+                                Text("@${user.nickname}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                                if (user.bio.isNotBlank()) Text(user.bio, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
                             }
                             IconButton(
                                 onClick = {
@@ -1178,7 +1241,7 @@ private fun SearchScreen(
                                 Icon(
                                     if (user.uid in contactUids) Icons.Outlined.PersonRemove else Icons.Outlined.PersonAdd,
                                     if (user.uid in contactUids) "Убрать из контактов" else "Добавить в контакты",
-                                    tint = QViolet
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
                             FilledTonalIconButton(
@@ -1202,8 +1265,8 @@ private fun SearchScreen(
 
 @Composable
 private fun SimpleListScreen(title: String, description: String, icon: ImageVector) {
-    Column(Modifier.fillMaxSize().background(QDark).padding(24.dp)) {
-        Text(title, color = QText, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(24.dp)) {
+        Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 27.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(18.dp))
         EmptyState(icon, title, description)
     }
@@ -1212,8 +1275,8 @@ private fun SimpleListScreen(title: String, description: String, icon: ImageVect
 @Composable
 private fun SearchScreen() {
     var query by rememberSaveable { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().background(QDark).padding(22.dp)) {
-        Text("Поиск", color = QText, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(22.dp)) {
+        Text("Поиск", color = MaterialTheme.colorScheme.onSurface, fontSize = 27.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(16.dp))
         OutlinedTextField(
             value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
@@ -1236,7 +1299,7 @@ private fun ProfileScreen(
         runCatching { Color(AndroidColor.parseColor(profile.profileColor)) }
             .getOrDefault(Color(0xFF527C99))
     }
-    Column(Modifier.fillMaxSize().background(QDark)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             Spacer(Modifier.height(16.dp))
             Box(
@@ -1253,29 +1316,29 @@ private fun ProfileScreen(
                         .padding(4.dp).clip(CircleShape).background(Color(0xFF29263A)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(profile.displayName.take(1).uppercase(), color = QText, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+                    Text(profile.displayName.take(1).uppercase(), color = MaterialTheme.colorScheme.onSurface, fontSize = 29.sp, fontWeight = FontWeight.Bold)
                 }
                 if (profile.isOwner) BadgePill("QUARTA OWNER")
                 else if (profile.subscription != "free") BadgePill(profile.subscription.uppercase())
             }
             Card(
                 modifier = Modifier.fillMaxWidth().offset(y = (-26).dp),
-                colors = CardDefaults.cardColors(containerColor = QCard),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                 shape = RoundedCornerShape(26.dp)
             ) {
                 Column(Modifier.fillMaxWidth().padding(20.dp)) {
                     Row(verticalAlignment = Alignment.Top) {
                         Column(Modifier.weight(1f)) {
-                            Text(profile.displayName, color = QText, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Text(profile.displayName, color = MaterialTheme.colorScheme.onSurface, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(5.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF5AD48A)))
                                 Spacer(Modifier.width(7.dp))
-                                Text("Профиль Quarta", color = QMuted, fontSize = 12.sp)
+                                Text("Профиль Quarta", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                             }
                         }
                         IconButton(onClick = { editorOpen = true }) {
-                            Icon(Icons.Outlined.Edit, "Редактировать профиль", tint = QViolet)
+                            Icon(Icons.Outlined.Edit, "Редактировать профиль", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                     Spacer(Modifier.height(16.dp))
@@ -1317,9 +1380,9 @@ private fun BadgePill(label: String) {
 private fun ProfileField(label: String, value: String) {
     Surface(color = Color(0xFF302C3C), shape = RoundedCornerShape(17.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 12.dp)) {
-            Text(label.uppercase(), color = QMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+            Text(label.uppercase(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
             Spacer(Modifier.height(4.dp))
-            Text(value, color = QText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(value, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -1356,6 +1419,10 @@ private fun ProfileEditorDialog(
 private fun SettingsScreen(
     profile: QuartaProfile,
     accounts: List<String>,
+    themeMode: String,
+    paletteId: String,
+    onThemeModeChange: (String) -> Unit,
+    onPaletteChange: (String) -> Unit,
     onAddAccount: () -> Unit,
     onSwitchAccount: (String) -> Unit,
     onSignOut: () -> Unit,
@@ -1365,10 +1432,10 @@ private fun SettingsScreen(
     var selectedSection by rememberSaveable { mutableStateOf("Аккаунты") }
     var cacheSize by remember { mutableLongStateOf(CacheCleaner.sizeBytes(context)) }
 
-    Column(Modifier.fillMaxSize().background(QDark).padding(horizontal = 20.dp)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(18.dp))
-        Text("Настройки", color = QText, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Text("Оформление, безопасность и устройство", color = QMuted, fontSize = 12.sp)
+        Text("Настройки", color = MaterialTheme.colorScheme.onSurface, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Text("Оформление, безопасность и устройство", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             listOf("Аккаунты", "Оформление", "Данные").forEach { section ->
@@ -1393,14 +1460,14 @@ private fun SettingsScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("Добавить аккаунт")
                 }
-                Text("До 5 аккаунтов на одном устройстве. У каждого аккаунта собственная Firebase-сессия.", color = QMuted, fontSize = 11.sp)
+                Text("До 5 аккаунтов на одном устройстве. У каждого аккаунта собственная Firebase-сессия.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 SectionTitle("Данные аккаунта")
                 SettingsRow(Icons.Outlined.AlternateEmail, "Имя пользователя", "@${profile.nickname}")
                 SettingsRow(Icons.Outlined.PhoneIphone, "Номер телефона", profile.phoneNumber.ifBlank { "Не привязан" })
-                Text("Номер телефона будет добавляться только после SMS-подтверждения. Неподтверждённые номера не сохраняются.", color = QMuted, fontSize = 11.sp)
+                Text("Номер телефона будет добавляться только после SMS-подтверждения. Неподтверждённые номера не сохраняются.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 SectionTitle("Сессии")
                 SettingsRow(Icons.Outlined.Smartphone, "Это устройство", "Активная сессия")
-                Text("Сейчас отображается локальная сессия этого устройства. Управление другими устройствами и удалённое завершение ещё не подключены.", color = QMuted, fontSize = 11.sp)
+                Text("Сейчас отображается локальная сессия этого устройства. Управление другими устройствами и удалённое завершение ещё не подключены.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 OutlinedButton(
                     onClick = onSignOut,
                     modifier = Modifier.fillMaxWidth(),
@@ -1423,12 +1490,71 @@ private fun SettingsScreen(
                 }
             }
             "Оформление" -> {
-                SectionTitle("Оформление Quarta")
-                SettingsRow(Icons.Outlined.Palette, "Стиль", "Material 3 Expressive")
-                SettingsRow(Icons.Outlined.ColorLens, "Основной цвет", "Violet")
-                SettingsRow(Icons.Outlined.DarkMode, "Режим", "Тёмный")
-                SettingsRow(Icons.Outlined.Wallpaper, "Обои чатов", "На этапе экрана чата")
-                Text("Переключатель светлой темы и редактор обоев будут подключены вместе с полной системой тем.", color = QMuted, fontSize = 11.sp)
+                SectionTitle("Стиль интерфейса")
+                SettingsRow(Icons.Outlined.AutoAwesome, "Дизайн-система", "Material 3 Expressive")
+                Text("Режим оформления", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("dark" to "Тёмная", "light" to "Светлая", "system" to "Системная").forEach { (value, label) ->
+                        FilterChip(
+                            selected = themeMode == value,
+                            onClick = { onThemeModeChange(value) },
+                            label = { Text(label, fontSize = 11.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    when (value) {
+                                        "dark" -> Icons.Outlined.DarkMode
+                                        "light" -> Icons.Outlined.LightMode
+                                        else -> Icons.Outlined.BrightnessAuto
+                                    },
+                                    null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
+                }
+                SectionTitle("Цветовая палитра")
+                val palettes = listOf(
+                    Triple("violet", "Expressive Violet", true),
+                    Triple("ocean", "Ocean Breeze", true),
+                    Triple("emerald", "Mint Emerald", false),
+                    Triple("rose", "Velvet Rose", false),
+                    Triple("amber", "Golden Amber", false),
+                    Triple("crimson", "Ruby Crimson", false),
+                    Triple("cyan", "Cyber Cyan", false),
+                    Triple("indigo", "Deep Indigo", false),
+                    Triple("lime", "Neon Lime", false),
+                    Triple("sakura", "Soft Sakura", false)
+                )
+                val hasPlus = profile.isOwner || profile.subscription != "free"
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    palettes.chunked(2).forEach { pair ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEach { (id, label, free) ->
+                                val allowed = free || hasPlus
+                                FilterChip(
+                                    selected = paletteId == id,
+                                    onClick = {
+                                        if (allowed) onPaletteChange(id)
+                                        else Toast.makeText(context, "Эта палитра доступна с Quarta+", Toast.LENGTH_SHORT).show()
+                                    },
+                                    enabled = allowed,
+                                    label = { Text(label, fontSize = 10.sp) },
+                                    leadingIcon = {
+                                        Box(
+                                            Modifier.size(12.dp).clip(CircleShape)
+                                                .background(QUARTA_PALETTE_COLORS.getValue(id))
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                SectionTitle("Обои чатов")
+                Text("Для каждой переписки можно выбрать отдельный фон. Встроенные обои: MD3 Expressive, Aurora Borealis, Warm Sunset и Minimal Tonal.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
             }
             else -> {
                 SectionTitle("Хранилище")
@@ -1446,7 +1572,7 @@ private fun SettingsScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("Очистить кеш")
                 }
-                Text("Удаляются только временные файлы cache/. Аккаунты, настройки и переписки не затрагиваются.", color = QMuted, fontSize = 11.sp)
+                Text("Удаляются только временные файлы cache/. Аккаунты, настройки и переписки не затрагиваются.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 SectionTitle("Безопасность")
                 SettingsRow(Icons.Outlined.Lock, "Пароль", "Firebase Authentication")
                 SettingsRow(Icons.Outlined.Devices, "Устройства", "Будет подключено в разделе сессий")
@@ -1457,21 +1583,21 @@ private fun SettingsScreen(
 
 @Composable
 private fun AccountRow(username: String, active: Boolean, onClick: () -> Unit) {
-    val tint by animateColorAsState(if (active) QViolet else QMuted, label = "account-tint")
+    val tint by animateColorAsState(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, label = "account-tint")
     Surface(
         onClick = onClick,
-        color = if (active) Color(0xFF352D4B) else QCard,
+        color = if (active) Color(0xFF352D4B) else MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(42.dp).clip(CircleShape).background(Color(0xFF494165)), contentAlignment = Alignment.Center) {
-                Text(username.take(1).uppercase(), color = QText, fontWeight = FontWeight.Bold)
+                Text(username.take(1).uppercase(), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("@$username", color = QText, fontWeight = FontWeight.SemiBold)
-                Text(if (active) "Текущий аккаунт" else "Нажмите, чтобы переключиться", color = QMuted, fontSize = 11.sp)
+                Text("@$username", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                Text(if (active) "Текущий аккаунт" else "Нажмите, чтобы переключиться", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
             }
             if (active) Icon(Icons.Outlined.CheckCircle, null, tint = tint)
         }
@@ -1480,30 +1606,30 @@ private fun AccountRow(username: String, active: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun SettingsRow(icon: ImageVector, title: String, value: String) {
-    Surface(color = QCard, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = QViolet, modifier = Modifier.size(21.dp))
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
             Spacer(Modifier.width(12.dp))
-            Text(title, color = QText, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            Text(value, color = QMuted, fontSize = 11.sp)
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
         }
     }
 }
 
 @Composable
 private fun SectionTitle(value: String) {
-    Text(value, color = QText, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
+    Text(value, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
 }
 
 @Composable
 private fun EmptyState(icon: ImageVector, title: String, description: String) {
-    Card(colors = CardDefaults.cardColors(containerColor = QCard), shape = RoundedCornerShape(26.dp)) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), shape = RoundedCornerShape(26.dp)) {
         Column(Modifier.fillMaxWidth().padding(26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, null, tint = QViolet, modifier = Modifier.size(36.dp))
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
             Spacer(Modifier.height(12.dp))
-            Text(title, color = QText, fontWeight = FontWeight.Bold)
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
-            Text(description, color = QMuted, fontSize = 12.sp)
+            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
     }
 }
