@@ -130,6 +130,34 @@ class AccountRepository(context: Context) {
         }.sortedByDescending { it.lastActiveAt }
     }
 
+    fun observeSessions(
+        profile: QuartaProfile,
+        onChanged: (List<QuartaSession>) -> Unit,
+        onError: (Throwable) -> Unit
+    ): RealtimeListener {
+        val reference = FirebaseDatabase.getInstance(firebaseApp(profile.nickname))
+            .getReference("sessions/${profile.uid}")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val values = snapshot.children.mapNotNull { child ->
+                    val id = child.key ?: return@mapNotNull null
+                    QuartaSession(
+                        id = id,
+                        deviceName = child.child("deviceName").getValue(String::class.java) ?: "Неизвестное устройство",
+                        platform = child.child("platform").getValue(String::class.java) ?: "Unknown",
+                        createdAt = child.child("createdAt").getValue(Long::class.java) ?: 0L,
+                        lastActiveAt = child.child("lastActiveAt").getValue(Long::class.java) ?: 0L,
+                        revoked = child.child("revoked").getValue(Boolean::class.java) == true
+                    )
+                }.sortedByDescending { it.lastActiveAt }
+                onChanged(values)
+            }
+            override fun onCancelled(error: DatabaseError) = onError(error.toException())
+        }
+        reference.addValueEventListener(listener)
+        return RealtimeListener(reference, listener)
+    }
+
     suspend fun revokeSession(profile: QuartaProfile, sessionId: String) {
         require(sessionId != currentSessionId(profile.uid)) { "Нельзя завершить текущую сессию отсюда" }
         val reference = FirebaseDatabase.getInstance(firebaseApp(profile.nickname))
