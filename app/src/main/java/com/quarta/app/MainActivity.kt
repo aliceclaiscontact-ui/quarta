@@ -24,6 +24,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -51,6 +52,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.viewinterop.AndroidView
+import android.widget.VideoView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -165,7 +168,8 @@ private data class ProfileEditDraft(
     val emojiStatus: String,
     val customStatus: String,
     val customStatusExpiresAt: Long?,
-    val personalChannelId: String
+    val personalChannelId: String,
+    val profileFrame: String
 )
 
 @Composable
@@ -338,10 +342,18 @@ private fun QuartaRoot() {
                     repository = chatRepository,
                     onUploadImage = { uri, target ->
                         scope.launch {
-                            runCatching { repository.uploadProfileImage(activeProfile, uri, target) }
+                            runCatching {
+                                if (target == "video_avatar") repository.uploadProfileVideoAvatar(activeProfile, uri)
+                                else repository.uploadProfileImage(activeProfile, uri, target)
+                            }
                                 .onSuccess {
                                     profile = it
-                                    Toast.makeText(context, if (target == "avatar") "Фото профиля обновлено" else "Обложка профиля обновлена", Toast.LENGTH_SHORT).show()
+                                    val message = when (target) {
+                                        "avatar" -> "Фото профиля обновлено"
+                                        "video_avatar" -> "Видеоаватар обновлён"
+                                        else -> "Обложка профиля обновлена"
+                                    }
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                 }
                                 .onFailure {
                                     Toast.makeText(context, it.message ?: "Не удалось загрузить изображение", Toast.LENGTH_LONG).show()
@@ -360,7 +372,8 @@ private fun QuartaRoot() {
                                     draft.emojiStatus,
                                     draft.customStatus,
                                     draft.customStatusExpiresAt,
-                                    draft.personalChannelId
+                                    draft.personalChannelId,
+                                    draft.profileFrame
                                 )
                             }
                                 .onSuccess {
@@ -1985,6 +1998,35 @@ private fun SearchScreen() {
 }
 
 @Composable
+private fun VideoAvatar(url: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val playerView = remember(url) {
+        VideoView(context).apply {
+            tag = url
+            setVideoURI(Uri.parse(url))
+            setOnPreparedListener { player ->
+                player.isLooping = true
+                player.setVolume(0f, 0f)
+                start()
+            }
+        }
+    }
+    DisposableEffect(playerView) {
+        onDispose { playerView.stopPlayback() }
+    }
+    AndroidView(
+        factory = { playerView },
+        modifier = modifier,
+        update = { view ->
+            if (view.tag != url) {
+                view.tag = url
+                view.setVideoURI(Uri.parse(url))
+            }
+        }
+    )
+}
+
+@Composable
 private fun ProfileScreen(
     profile: QuartaProfile,
     repository: ChatRepository,
@@ -1995,10 +2037,15 @@ private fun ProfileScreen(
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { onUploadImage(it, "avatar") }
     }
+    val videoAvatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri?.let { onUploadImage(it, "video_avatar") }
+    }
     val bannerPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { onUploadImage(it, "banner") }
     }
     var channels by remember(profile.uid) { mutableStateOf(emptyList<ChatItem>()) }
+    var joinedChats by remember(profile.uid) { mutableStateOf(emptyList<ChatItem>()) }
+    var contacts by remember(profile.uid) { mutableStateOf(emptyList<UserSearchResult>()) }
     val bannerColor = remember(profile.profileColor) {
         runCatching { Color(AndroidColor.parseColor(profile.profileColor)) }
             .getOrDefault(Color(0xFF527C99))
@@ -2007,9 +2054,26 @@ private fun ProfileScreen(
     LaunchedEffect(profile.uid) {
         runCatching { repository.loadOwnedChannels(profile) }
             .onSuccess { channels = it }
+        runCatching { repository.loadContacts(profile) }
+            .onSuccess { contacts = it }
+    }
+    DisposableEffect(profile.uid) {
+        val listener = repository.observeChats(
+            profile.uid,
+            onChanged = { joinedChats = it },
+            onError = { }
+        )
+        onDispose { listener.remove() }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    val groups = joinedChats.filter { it.type == "group" }
+    val joinedChannels = joinedChats.filter { it.type == "channel" }
+    val visibleChannels = (channels + joinedChannels).distinctBy { it.id }
+
+    Column(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+    ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             Spacer(Modifier.height(16.dp))
             Box(
@@ -2037,18 +2101,28 @@ private fun ProfileScreen(
             ) {
                 Box(
                     Modifier.size(86.dp).clip(CircleShape).background(bannerColor)
+                        .border(
+                            width = if (profile.profileFrame == "none") 0.dp else 4.dp,
+                            color = when (profile.profileFrame) {
+                                "violet" -> Color(0xFFB9ACFF)
+                                "neon" -> Color(0xFF70F0D0)
+                                "gold" -> Color(0xFFFFD36A)
+                                else -> Color.Transparent
+                            },
+                            shape = CircleShape
+                        )
                         .padding(4.dp).clip(CircleShape).background(Color(0xFF29263A)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (profile.avatarUrl.isNotBlank()) {
-                        AsyncImage(
+                    when {
+                        profile.videoAvatarUrl.isNotBlank() -> VideoAvatar(profile.videoAvatarUrl, Modifier.fillMaxSize().clip(CircleShape))
+                        profile.avatarUrl.isNotBlank() -> AsyncImage(
                             model = profile.avatarUrl,
                             contentDescription = "Фото профиля",
                             modifier = Modifier.fillMaxSize().clip(CircleShape),
                             contentScale = ContentScale.Crop
                         )
-                    } else {
-                        Text(profile.displayName.take(1).uppercase(), color = MaterialTheme.colorScheme.onSurface, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+                        else -> Text(profile.displayName.take(1).uppercase(), color = MaterialTheme.colorScheme.onSurface, fontSize = 29.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 if (profile.isOwner) BadgePill("QUARTA OWNER")
@@ -2082,6 +2156,11 @@ private fun ProfileScreen(
                     }
                     Spacer(Modifier.height(16.dp))
                     ProfileField("Имя пользователя", "@${profile.nickname}")
+                    val aliases = profile.usernames.filterNot { it.equals(profile.nickname, true) }
+                    if (aliases.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        ProfileField("Другие имена", aliases.joinToString(" · ") { "@$it" })
+                    }
                     Spacer(Modifier.height(12.dp))
                     ProfileField("Биография", profile.bio.ifBlank { "Описание не указано" })
                     if (profile.customStatus.isNotBlank() &&
@@ -2103,10 +2182,27 @@ private fun ProfileScreen(
                         }
                     }
                     if (profile.personalChannelId.isNotBlank()) {
-                        val channel = channels.firstOrNull { it.id == profile.personalChannelId }
+                        val channel = visibleChannels.firstOrNull { it.id == profile.personalChannelId }
                         Spacer(Modifier.height(12.dp))
                         ProfileField("Личный канал", channel?.title ?: profile.personalChannelId)
                     }
+                    Spacer(Modifier.height(14.dp))
+                    SectionTitle("Сообщества и контакты")
+                    ProfileField(
+                        "Группы",
+                        groups.take(4).joinToString(" · ") { it.title }.ifBlank { "Пока нет групп" }
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ProfileField(
+                        "Каналы",
+                        visibleChannels.take(4).joinToString(" · ") { it.title }.ifBlank { "Пока нет каналов" }
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ProfileField(
+                        "Контакты",
+                        contacts.take(5).joinToString(" · ") { it.firstName.ifBlank { it.nickname } }
+                            .ifBlank { "Пока нет контактов" }
+                    )
                 }
             }
         }
@@ -2114,8 +2210,9 @@ private fun ProfileScreen(
     if (editorOpen) {
         ProfileEditorDialog(
             profile = profile,
-            channels = channels,
+            channels = visibleChannels,
             onPickAvatar = { avatarPicker.launch("image/*") },
+            onPickVideoAvatar = { videoAvatarPicker.launch("video/*") },
             onPickBanner = { bannerPicker.launch("image/*") },
             onDismiss = { editorOpen = false },
             onSave = { draft ->
@@ -2149,6 +2246,7 @@ private fun ProfileEditorDialog(
     profile: QuartaProfile,
     channels: List<ChatItem>,
     onPickAvatar: () -> Unit,
+    onPickVideoAvatar: () -> Unit,
     onPickBanner: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (ProfileEditDraft) -> Unit
@@ -2161,6 +2259,7 @@ private fun ProfileEditorDialog(
     var customStatus by remember { mutableStateOf(profile.customStatus) }
     var statusHours by remember { mutableIntStateOf(24) }
     var personalChannelId by remember { mutableStateOf(profile.personalChannelId) }
+    var profileFrame by remember { mutableStateOf(profile.profileFrame) }
     var channelMenuExpanded by remember { mutableStateOf(false) }
     val hasPlus = profile.isOwner || profile.subscription != "free"
     val colorOptions = listOf(
@@ -2178,20 +2277,25 @@ private fun ProfileEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
                 SectionTitle("Фотографии")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = onPickAvatar, modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp)) {
                         Icon(Icons.Outlined.AccountCircle, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Аватар", fontSize = 11.sp)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Фото", fontSize = 10.sp)
+                    }
+                    OutlinedButton(onClick = onPickVideoAvatar, modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp)) {
+                        Icon(Icons.Outlined.PlayCircleOutline, null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Видео", fontSize = 10.sp)
                     }
                     OutlinedButton(onClick = onPickBanner, modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp)) {
                         Icon(Icons.Outlined.Image, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Обложка", fontSize = 11.sp)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Обложка", fontSize = 10.sp)
                     }
                 }
                 Text(
-                    "Загрузка использует unsigned Cloudinary preset quartamedia. Сначала укажи Cloud Name в Настройки → Данные.",
+                    "Фото до 12 МБ, видеоаватар до 30 МБ. Используется unsigned Cloudinary preset quartamedia; Cloud Name задаётся в Настройки → Данные.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 10.sp
                 )
@@ -2225,6 +2329,25 @@ private fun ProfileEditorDialog(
                                 modifier = Modifier.size(if (profileColor.equals(hex, true)) 36.dp else 31.dp)
                             ) {}
                         }
+                    }
+                }
+
+                SectionTitle("Рамка аватара")
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf(
+                        "none" to "Нет",
+                        "violet" to "Violet",
+                        "neon" to "Neon",
+                        "gold" to "Gold"
+                    ).forEach { (id, title) ->
+                        val allowed = id == "none" || id == "violet" || hasPlus
+                        FilterChip(
+                            selected = profileFrame == id,
+                            onClick = { if (allowed) profileFrame = id },
+                            enabled = allowed,
+                            label = { Text(title, fontSize = 10.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
 
@@ -2327,7 +2450,8 @@ private fun ProfileEditorDialog(
                             emojiStatus = if (hasPlus) emojiStatus else profile.emojiStatus,
                             customStatus = customStatus.trim(),
                             customStatusExpiresAt = expiresAt,
-                            personalChannelId = personalChannelId
+                            personalChannelId = personalChannelId,
+                            profileFrame = profileFrame
                         )
                     )
                 }
@@ -2361,6 +2485,7 @@ private fun SettingsScreen(
     var sessionsError by remember { mutableStateOf<String?>(null) }
     var sessionToRevoke by remember { mutableStateOf<QuartaSession?>(null) }
     var identityDialogOpen by remember { mutableStateOf(false) }
+    var passwordDialogOpen by remember { mutableStateOf(false) }
     var cloudName by remember { mutableStateOf(accountRepository.mediaCloudName()) }
     val currentSessionId = accountRepository.currentSessionId(profile.uid)
 
@@ -2438,7 +2563,16 @@ private fun SettingsScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("Имена и номера телефона")
                 }
-                SettingsRow(Icons.Outlined.PhoneIphone, "Номер телефона", profile.phoneNumber.ifBlank { "Не привязан" })
+                OutlinedButton(
+                    onClick = { passwordDialogOpen = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(Icons.Outlined.Lock, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Изменить пароль")
+                }
+                SettingsRow(Icons.Outlined.PhoneIphone, "Номер телефона", profile.phoneNumbers.firstOrNull() ?: profile.phoneNumber.ifBlank { "Не привязан" })
                 Text("Номер телефона будет добавляться только после SMS-подтверждения. Неподтверждённые номера не сохраняются.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SectionTitle("Активные сессии")
@@ -2632,6 +2766,14 @@ private fun SettingsScreen(
         }
     }
 
+    if (passwordDialogOpen) {
+        PasswordChangeDialog(
+            profile = profile,
+            repository = accountRepository,
+            onDismiss = { passwordDialogOpen = false },
+            onChanged = onProfileUpdated
+        )
+    }
     if (identityDialogOpen) {
         AccountIdentityDialog(
             profile = profile,
@@ -2667,6 +2809,85 @@ private fun SettingsScreen(
             dismissButton = { TextButton(onClick = { sessionToRevoke = null }) { Text("Отмена") } }
         )
     }
+}
+
+@Composable
+private fun PasswordChangeDialog(
+    profile: QuartaProfile,
+    repository: AccountRepository,
+    onDismiss: () -> Unit,
+    onChanged: (QuartaProfile) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var oldPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var repeatPassword by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Изменить пароль") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = oldPassword,
+                    onValueChange = { oldPassword = it },
+                    label = { Text("Текущий пароль") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(15.dp)
+                )
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it },
+                    label = { Text("Новый пароль · от 8 символов") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(15.dp)
+                )
+                OutlinedTextField(
+                    value = repeatPassword,
+                    onValueChange = { repeatPassword = it },
+                    label = { Text("Повтори новый пароль") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(15.dp)
+                )
+                Text(
+                    "Приватный ключ E2EE будет заново зашифрован новым паролем. Переписки останутся доступны.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.sp) }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && oldPassword.isNotBlank() && newPassword.length >= 8 && newPassword == repeatPassword,
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        error = null
+                        runCatching { repository.changePassword(profile, oldPassword, newPassword) }
+                            .onSuccess {
+                                onChanged(it)
+                                onDismiss()
+                            }
+                            .onFailure { error = it.message ?: "Не удалось изменить пароль" }
+                        busy = false
+                    }
+                }
+            ) { Text("Изменить") }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("Отмена") }
+        }
+    )
 }
 
 @Composable

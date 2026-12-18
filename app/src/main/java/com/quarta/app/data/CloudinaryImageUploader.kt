@@ -23,22 +23,26 @@ class CloudinaryImageUploader(private val context: Context) {
         prefs.edit().putString("cloud_name", value).apply()
     }
 
-    suspend fun upload(uri: Uri): String = withContext(Dispatchers.IO) {
+    suspend fun upload(uri: Uri, resourceType: String = "image"): String = withContext(Dispatchers.IO) {
+        require(resourceType == "image" || resourceType == "video") { "Неподдерживаемый формат загрузки" }
         val cloudName = getCloudName()
         require(cloudName.isNotBlank()) {
             "Сначала укажи Cloud Name в настройках профиля загрузки изображений"
         }
         val resolver = context.contentResolver
         val contentType = resolver.getType(uri) ?: "image/jpeg"
-        require(contentType.startsWith("image/")) { "Можно загружать только изображения" }
+        require(if (resourceType == "video") contentType.startsWith("video/") else contentType.startsWith("image/")) {
+            if (resourceType == "video") "Выбери видеофайл" else "Можно загружать только изображения"
+        }
         val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: error("Не удалось открыть выбранное изображение")
-        require(bytes.isNotEmpty() && bytes.size <= 12 * 1024 * 1024) {
-            "Изображение пустое или превышает 12 МБ"
+            ?: error("Не удалось открыть выбранный файл")
+        val maxBytes = if (resourceType == "video") 30L * 1024L * 1024L else 12L * 1024L * 1024L
+        require(bytes.isNotEmpty() && bytes.size.toLong() <= maxBytes) {
+            if (resourceType == "video") "Видео должно занимать не более 30 МБ" else "Изображение пустое или превышает 12 МБ"
         }
 
         val boundary = "----QuartaUpload${UUID.randomUUID().toString().replace("-", "")}"
-        val connection = (URL("https://api.cloudinary.com/v1_1/$cloudName/image/upload").openConnection() as HttpURLConnection)
+        val connection = (URL("https://api.cloudinary.com/v1_1/$cloudName/$resourceType/upload").openConnection() as HttpURLConnection)
         connection.requestMethod = "POST"
         connection.doOutput = true
         connection.connectTimeout = 20_000

@@ -352,7 +352,10 @@ class ChatRepository(
             val nickname = user.child("nickname").getValue(String::class.java).orEmpty()
             val nicknameLower = user.child("nicknameLower").getValue(String::class.java)
                 ?: nickname.lowercase()
-            if (!nicknameLower.contains(term)) return@mapNotNull null
+            val aliases = user.child("usernames").children.mapNotNull { it.getValue(String::class.java) }
+            if (!nicknameLower.contains(term) && aliases.none { it.lowercase().contains(term) }) {
+                return@mapNotNull null
+            }
             UserSearchResult(
                 uid = uid,
                 nickname = nickname,

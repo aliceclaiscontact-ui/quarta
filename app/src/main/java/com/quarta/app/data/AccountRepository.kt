@@ -7,6 +7,7 @@ import android.os.Build
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
@@ -42,7 +43,9 @@ data class QuartaProfile(
     val phoneNumbers: List<String> = emptyList(),
     val usernames: List<String> = emptyList(),
     val avatarUrl: String = "",
+    val videoAvatarUrl: String = "",
     val bannerUrl: String = "",
+    val profileFrame: String = "none",
     val publicKeyJwkJson: String = "",
     val encryptedPrivateKey: String = "",
     val pbkdf2Salt: String = "",
@@ -388,12 +391,14 @@ class AccountRepository(context: Context) {
         emojiStatus: String,
         customStatus: String,
         customStatusExpiresAt: Long?,
-        personalChannelId: String
+        personalChannelId: String,
+        profileFrame: String
     ): QuartaProfile {
         require(firstName.isNotBlank()) { "Имя не может быть пустым" }
         require(bio.length <= 500) { "Биография слишком длинная" }
         require(customStatus.length <= 60) { "Статус слишком длинный" }
         require(profileColor.matches(Regex("^#[0-9A-Fa-f]{6}$"))) { "Некорректный цвет профиля" }
+        require(profileFrame in setOf("none", "violet", "neon", "gold")) { "Неизвестная рамка профиля" }
         val app = firebaseApp(current.nickname)
         val auth = FirebaseAuth.getInstance(app)
         val database = FirebaseDatabase.getInstance(app)
@@ -410,7 +415,8 @@ class AccountRepository(context: Context) {
             emojiStatus = emojiStatus,
             customStatus = normalizedStatus,
             customStatusExpiresAt = activeExpiry,
-            personalChannelId = personalChannelId
+            personalChannelId = personalChannelId,
+            profileFrame = profileFrame
         )
         database.getReference("users/${current.uid}").updateChildren(
             mapOf(
@@ -423,7 +429,8 @@ class AccountRepository(context: Context) {
                     "text" to normalizedStatus,
                     "expiresAt" to activeExpiry
                 ),
-                "personalChannelId" to updated.personalChannelId
+                "personalChannelId" to updated.personalChannelId,
+                "profileFrame" to updated.profileFrame
             )
         ).await()
         syncPublicProfile(updated)
@@ -655,13 +662,71 @@ class AccountRepository(context: Context) {
 
     suspend fun uploadProfileImage(profile: QuartaProfile, uri: Uri, target: String): QuartaProfile {
         require(target == "avatar" || target == "banner") { "Неизвестный тип изображения" }
-        val url = imageUploader.upload(uri)
-        val updated = if (target == "avatar") profile.copy(avatarUrl = url) else profile.copy(bannerUrl = url)
+        val url = imageUploader.upload(uri, "image")
+        val updated = if (target == "avatar") profile.copy(avatarUrl = url, videoAvatarUrl = "") else profile.copy(bannerUrl = url)
         val field = if (target == "avatar") "avatarUrl" else "bannerUrl"
         val db = databaseFor(profile)
         db.getReference("users/${profile.uid}/$field").setValue(url).await()
         db.getReference("publicProfiles/${profile.uid}/$field").setValue(url).await()
+        if (target == "avatar") {
+            db.getReference("users/${profile.uid}/videoAvatarUrl").removeValue().await()
+            db.getReference("publicProfiles/${profile.uid}/videoAvatarUrl").removeValue().await()
+        }
         return updated
+    }
+
+    suspend fun uploadProfileVideoAvatar(profile: QuartaProfile, uri: Uri): QuartaProfile {
+        val url = imageUploader.upload(uri, "video")
+        val db = databaseFor(profile)
+        db.getReference("users/${profile.uid}/videoAvatarUrl").setValue(url).await()
+        db.getReference("publicProfiles/${profile.uid}/videoAvatarUrl").setValue(url).await()
+        db.getReference("users/${profile.uid}/avatarUrl").removeValue().await()
+        db.getReference("publicProfiles/${profile.uid}/avatarUrl").removeValue().await()
+        return profile.copy(videoAvatarUrl = url, avatarUrl = "")
+    }
+
+    suspend fun changePassword(profile: QuartaProfile, oldPassword: String, newPassword: String): QuartaProfile {
+        require(oldPassword.isNotBlank()) { "Введите текущий пароль" }
+        require(newPassword.length >= 8) { "Новый пароль должен содержать не менее 8 символов" }
+        require(oldPassword != newPassword) { "Новый пароль должен отличаться от текущего" }
+        val app = firebaseApp(profile.nickname)
+        val auth = FirebaseAuth.getInstance(app)
+        val user = auth.currentUser ?: error("Нет активной сессии")
+        check(user.uid == profile.uid) { "Сессия аккаунта изменилась" }
+        user.reauthenticate(EmailAuthProvider.getCredential(emailFor(profile.nickname), oldPassword)).await()
+
+        val privateJwk = E2eeCrypto.privateKeyToJwkJson(profile, privateKeyFor(profile))
+        val nextEnvelope = E2eeCrypto.encryptPrivateKey(privateJwk, newPassword)
+        val db = FirebaseDatabase.getInstance(app).getReference("users/${profile.uid}")
+        val previous = mapOf(
+            "encryptedPrivateKey" to profile.encryptedPrivateKey,
+            "pbkdf2Salt" to profile.pbkdf2Salt,
+            "pbkdf2Iv" to profile.pbkdf2Iv
+        )
+        db.updateChildren(
+            mapOf(
+                "encryptedPrivateKey" to nextEnvelope.encryptedPrivateKey,
+                "pbkdf2Salt" to nextEnvelope.pbkdf2Salt,
+                "pbkdf2Iv" to nextEnvelope.pbkdf2Iv
+            )
+        ).await()
+        try {
+            user.updatePassword(newPassword).await()
+        } catch (error: Throwable) {
+            val rollback = runCatching { db.updateChildren(previous).await() }
+            if (rollback.isFailure) {
+                throw IllegalStateException(
+                    "Firebase не сменил пароль, а восстановление прежнего E2EE-конверта не подтвердилось. Не выходи из этого аккаунта, пока соединение не восстановится.",
+                    error
+                )
+            }
+            throw error
+        }
+        return profile.copy(
+            encryptedPrivateKey = nextEnvelope.encryptedPrivateKey,
+            pbkdf2Salt = nextEnvelope.pbkdf2Salt,
+            pbkdf2Iv = nextEnvelope.pbkdf2Iv
+        )
     }
 
     private suspend fun loadProfile(app: FirebaseApp, auth: FirebaseAuth): QuartaProfile {
@@ -704,7 +769,9 @@ class AccountRepository(context: Context) {
             usernames = (listOf(snapshot.child("nickname").getValue(String::class.java).orEmpty()) +
                 snapshot.child("usernames").children.mapNotNull { it.key }).filter { it.isNotBlank() }.distinct(),
             avatarUrl = snapshot.child("avatarUrl").getValue(String::class.java).orEmpty(),
+            videoAvatarUrl = snapshot.child("videoAvatarUrl").getValue(String::class.java).orEmpty(),
             bannerUrl = snapshot.child("bannerUrl").getValue(String::class.java).orEmpty(),
+            profileFrame = snapshot.child("profileFrame").getValue(String::class.java) ?: "none",
             publicKeyJwkJson = publicJwkJson,
             encryptedPrivateKey = snapshot.child("encryptedPrivateKey").getValue(String::class.java).orEmpty(),
             pbkdf2Salt = snapshot.child("pbkdf2Salt").getValue(String::class.java).orEmpty(),
@@ -787,7 +854,9 @@ class AccountRepository(context: Context) {
         "nicknameLower" to nickname.lowercase(),
         "usernames" to (usernames.ifEmpty { listOf(nickname) }).distinct(),
         "avatarUrl" to avatarUrl,
+        "videoAvatarUrl" to videoAvatarUrl,
         "bannerUrl" to bannerUrl,
+        "profileFrame" to profileFrame,
         "firstName" to firstName,
         "lastName" to lastName,
         "bio" to bio,
@@ -810,7 +879,9 @@ class AccountRepository(context: Context) {
         "nicknameLower" to nickname.lowercase(),
         "usernames" to mapOf(nickname.lowercase() to true),
         "avatarUrl" to avatarUrl,
+        "videoAvatarUrl" to videoAvatarUrl,
         "bannerUrl" to bannerUrl,
+        "profileFrame" to profileFrame,
         "firstName" to firstName,
         "lastName" to lastName,
         "bio" to bio,
