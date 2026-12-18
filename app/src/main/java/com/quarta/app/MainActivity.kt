@@ -806,6 +806,7 @@ private fun ChatRoomScreen(
             profile = profile,
             chat = chat,
             title = title,
+            repository = repository,
             onDismiss = { showRoomInfo = false }
         )
     }
@@ -816,8 +817,11 @@ private fun RoomInfoDialog(
     profile: QuartaProfile,
     chat: ChatItem,
     title: String,
+    repository: ChatRepository,
     onDismiss: () -> Unit
 ) {
+    var showAddMembers by remember { mutableStateOf(false) }
+    var memberCount by remember(chat.id) { mutableStateOf(chat.participants.size) }
     val subtitle = when (chat.type) {
         "favorites" -> "Личное пространство"
         "direct" -> "Личная переписка"
@@ -857,7 +861,7 @@ private fun RoomInfoDialog(
                     Text(chat.description, color = QText, fontSize = 13.sp)
                 }
                 if (chat.type == "group" || chat.type == "channel") {
-                    ProfileField("Участники", chat.participants.size.toString())
+                    ProfileField("Участники", memberCount.toString())
                     ProfileField("Владелец", if (chat.ownerUid == profile.uid) "Вы" else chat.ownerUid.ifBlank { "Не указан" })
                     ProfileField("Администраторы", chat.admins.size.toString())
                     ProfileField("Шифрование", "Отдельный ключ для каждого участника")
@@ -869,7 +873,112 @@ private fun RoomInfoDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } }
+        confirmButton = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if ((chat.type == "group" || chat.type == "channel") && chat.ownerUid == profile.uid) {
+                    TextButton(onClick = { showAddMembers = true }) { Text("Добавить") }
+                }
+                TextButton(onClick = onDismiss) { Text("Готово") }
+            }
+        }
+    )
+    if (showAddMembers) {
+        AddMembersDialog(
+            profile = profile,
+            chat = chat,
+            repository = repository,
+            onDismiss = { showAddMembers = false },
+            onAdded = { memberCount = it }
+        )
+    }
+}
+
+@Composable
+private fun AddMembersDialog(
+    profile: QuartaProfile,
+    chat: ChatItem,
+    repository: ChatRepository,
+    onDismiss: () -> Unit,
+    onAdded: (Int) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf(emptyList<UserSearchResult>()) }
+    var selected by remember { mutableStateOf(emptyMap<String, UserSearchResult>()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(query) {
+        if (query.trim().length < 2) results = emptyList()
+        else {
+            delay(300)
+            runCatching { repository.searchUsers(query, profile.uid) }
+                .onSuccess { found ->
+                    results = found.filter { it.uid !in chat.participants }
+                }
+                .onFailure { error = it.message ?: "Поиск не удался" }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (chat.type == "channel") "Добавить подписчиков" else "Добавить участников") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Найти по @username") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                if (selected.isNotEmpty()) {
+                    Text("Выбрано: ${selected.size}", color = QViolet, fontSize = 12.sp)
+                }
+                results.forEach { user ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(user.displayName, color = QText, fontSize = 13.sp)
+                            Text("@${user.nickname}", color = QMuted, fontSize = 11.sp)
+                        }
+                        Checkbox(
+                            checked = selected.containsKey(user.uid),
+                            onCheckedChange = { checked ->
+                                selected = if (checked) selected + (user.uid to user) else selected - user.uid
+                            }
+                        )
+                    }
+                }
+                if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                Text("Новые участники получат персонально зашифрованную копию ключа комнаты.", color = QMuted, fontSize = 11.sp)
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = selected.isNotEmpty() && !loading,
+                onClick = {
+                    loading = true
+                    scope.launch {
+                        runCatching { repository.addMembers(profile, chat, selected.keys.toList()) }
+                            .onSuccess {
+                                onAdded(it.participants.size)
+                                Toast.makeText(context, "Участники добавлены", Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }
+                            .onFailure {
+                                error = it.message ?: "Не удалось добавить участников"
+                                loading = false
+                            }
+                    }
+                }
+            ) { Text(if (loading) "Добавляем…" else "Добавить") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !loading) { Text("Отмена") } }
     )
 }
 
