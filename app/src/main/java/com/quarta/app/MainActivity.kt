@@ -801,6 +801,18 @@ private fun ChatRoomScreen(
     var draft by rememberSaveable(chat.id) { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var showRoomInfo by remember { mutableStateOf(false) }
+    val wallpaperPrefs = remember {
+        context.getSharedPreferences("quarta_chat_appearance", android.content.Context.MODE_PRIVATE)
+    }
+    var wallpaperId by rememberSaveable(chat.id, profile.uid) {
+        mutableStateOf(wallpaperPrefs.getString("${profile.uid}_${chat.id}", "default") ?: "default")
+    }
+    val wallpaperBrush = when (wallpaperId) {
+        "aurora" -> Brush.verticalGradient(listOf(Color(0xFF102C36), Color(0xFF20233E), Color(0xFF181724)))
+        "sunset" -> Brush.verticalGradient(listOf(Color(0xFF4D2738), Color(0xFF5A3A43), Color(0xFF1D1A27)))
+        "minimal" -> Brush.verticalGradient(listOf(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.background))
+        else -> Brush.verticalGradient(listOf(MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.surface))
+    }
     var error by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(chat.id, profile.uid) {
@@ -823,9 +835,9 @@ private fun ChatRoomScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(wallpaperBrush)) {
         Row(
-            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)).padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "Назад", tint = MaterialTheme.colorScheme.onSurface) }
@@ -891,7 +903,7 @@ private fun ChatRoomScreen(
             }
         }
 
-        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), tonalElevation = 2.dp) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Bottom
@@ -956,6 +968,11 @@ private fun ChatRoomScreen(
             chat = chat,
             title = title,
             repository = repository,
+            wallpaperId = wallpaperId,
+            onWallpaperChange = { selected ->
+                wallpaperId = selected
+                wallpaperPrefs.edit().putString("${profile.uid}_${chat.id}", selected).apply()
+            },
             onDismiss = { showRoomInfo = false }
         )
     }
@@ -967,6 +984,8 @@ private fun RoomInfoDialog(
     chat: ChatItem,
     title: String,
     repository: ChatRepository,
+    wallpaperId: String,
+    onWallpaperChange: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var showAddMembers by remember { mutableStateOf(false) }
@@ -1019,6 +1038,26 @@ private fun RoomInfoDialog(
                 } else {
                     ProfileField("Видимость", "Только ваш аккаунт")
                     ProfileField("Шифрование", "Личный ключ устройства")
+                }
+                Spacer(Modifier.height(5.dp))
+                Text("Обои чата", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                val wallpaperOptions = listOf(
+                    "default" to "MD3 Expressive",
+                    "aurora" to "Aurora",
+                    "sunset" to "Warm Sunset",
+                    "minimal" to "Minimal Tonal"
+                )
+                wallpaperOptions.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        pair.forEach { (id, label) ->
+                            FilterChip(
+                                selected = wallpaperId == id,
+                                onClick = { onWallpaperChange(id) },
+                                label = { Text(label, fontSize = 10.sp) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
         },
