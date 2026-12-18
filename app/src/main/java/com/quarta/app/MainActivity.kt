@@ -2271,7 +2271,7 @@ private fun SettingsScreen(
     var sessionsLoading by remember { mutableStateOf(true) }
     var sessionsError by remember { mutableStateOf<String?>(null) }
     var sessionToRevoke by remember { mutableStateOf<QuartaSession?>(null) }
-    val currentSessionId = accountRepository.currentSessionId()
+    val currentSessionId = accountRepository.currentSessionId(profile.uid)
 
     fun refreshSessions() {
         scope.launch {
