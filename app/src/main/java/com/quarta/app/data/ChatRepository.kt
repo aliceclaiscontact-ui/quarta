@@ -292,9 +292,14 @@ class ChatRepository(
     }
 
     suspend fun loadOwnedChannels(profile: QuartaProfile): List<ChatItem> {
-        val snapshot = database.getReference("chats").get().await()
-        return snapshot.children.mapNotNull(::parseChat)
-            .filter { it.type == "channel" && it.ownerUid == profile.uid }
+        val index = database.getReference("publicChannels").get().await()
+        return index.children
+            .filter { it.child("ownerUid").getValue(String::class.java) == profile.uid }
+            .mapNotNull { entry ->
+                runCatching {
+                    parseChat(database.getReference("chats/${entry.key}").get().await())
+                }.getOrNull()
+            }
             .sortedBy { it.title.lowercase() }
     }
 
@@ -359,16 +364,17 @@ class ChatRepository(
     suspend fun searchChannels(query: String): List<ChatItem> {
         val term = query.trim().removePrefix("@").lowercase()
         if (term.isBlank()) return emptyList()
-        val snapshot = database.getReference("chats").get().await()
-        return snapshot.children.mapNotNull(::parseChat)
-            .filter { chat ->
-                chat.type == "channel" &&
-                    (chat.nicknameLower.contains(term) ||
-                        chat.nickname.contains(term, ignoreCase = true) ||
-                        chat.title.contains(term, ignoreCase = true))
-            }
-            .sortedWith(compareByDescending<ChatItem> { it.isVerified }.thenBy { it.title.lowercase() })
-            .take(30)
+        val snapshot = database.getReference("publicChannels").get().await()
+        val entries = snapshot.children.filter { entry ->
+            val handle = entry.child("nicknameLower").getValue(String::class.java).orEmpty()
+            val title = entry.child("title").getValue(String::class.java).orEmpty()
+            handle.contains(term) || title.contains(term, ignoreCase = true)
+        }.take(30)
+        return entries.mapNotNull { entry ->
+            runCatching {
+                parseChat(database.getReference("chats/${entry.key}").get().await())
+            }.getOrNull()
+        }.sortedWith(compareByDescending<ChatItem> { it.isVerified }.thenBy { it.title.lowercase() })
     }
 
     suspend fun subscribeToChannel(profile: QuartaProfile, chat: ChatItem): ChatItem {
@@ -377,39 +383,51 @@ class ChatRepository(
         if (profile.subscription == "free" && !profile.isOwner) {
             check(countJoinedRooms(profile.uid) < 100) { "Достигнут лимит в 100 групп и каналов" }
         }
-        updateParticipantsTransaction(chat.id, profile.uid, add = true)
-        return parseChat(database.getReference("chats/${chat.id}").get().await())
+        val previous = chat.participants
+        val current = updateParticipantsTransaction(chat.id, profile.uid, add = true)
+        syncChatMemberIndexes(chat.id, previous, current)
+        val updated = parseChat(database.getReference("chats/${chat.id}").get().await())
             ?: error("Не удалось подписаться на канал")
+        publishChannelIndex(updated)
+        return updated
     }
 
     suspend fun unsubscribeFromChannel(profile: QuartaProfile, chat: ChatItem): ChatItem {
         require(chat.type == "channel") { "Это не канал" }
         check(chat.ownerUid != profile.uid) { "Владелец не может отписаться от своего канала" }
-        updateParticipantsTransaction(chat.id, profile.uid, add = false)
-        return parseChat(database.getReference("chats/${chat.id}").get().await())
+        val previous = chat.participants
+        val current = updateParticipantsTransaction(chat.id, profile.uid, add = false)
+        syncChatMemberIndexes(chat.id, previous, current)
+        val updated = parseChat(database.getReference("chats/${chat.id}").get().await())
             ?: error("Не удалось отписаться от канала")
+        publishChannelIndex(updated)
+        return updated
     }
 
     private suspend fun countJoinedRooms(uid: String): Int {
-        val snapshot = database.getReference("chats").get().await()
-        return snapshot.children.count { child ->
-            val type = child.child("type").getValue(String::class.java)
-            (type == "group" || type == "channel") &&
-                child.child("participants").children.any { it.getValue(String::class.java) == uid }
+        val index = database.getReference("chatMembers/$uid").get().await()
+        return index.children.count { entry ->
+            if (entry.getValue(Boolean::class.java) != true) return@count false
+            val type = runCatching {
+                database.getReference("chats/${entry.key}/type").get().await().getValue(String::class.java)
+            }.getOrNull()
+            type == "group" || type == "channel"
         }
     }
 
-    private suspend fun updateParticipantsTransaction(chatId: String, uid: String, add: Boolean) =
-        suspendCancellableCoroutine<Unit> { continuation ->
-            database.getReference("chats/$chatId/participants").runTransaction(
+    private suspend fun updateParticipantsTransaction(chatId: String, uid: String, add: Boolean): List<String> =
+        suspendCancellableCoroutine { continuation ->
+            database.getReference("chats/$chatId").runTransaction(
                 object : Transaction.Handler {
                     override fun doTransaction(currentData: MutableData): Transaction.Result {
-                        val participants = currentData.children
+                        val participants = currentData.child("participants").children
                             .mapNotNull { it.getValue(String::class.java) }
                             .toMutableList()
                         if (add && uid !in participants) participants.add(uid)
                         if (!add) participants.removeAll { it == uid }
-                        currentData.value = participants
+                        currentData.child("participants").value = participants
+                        currentData.child("members").value = memberMap(participants)
+                        currentData.child("updatedAt").value = System.currentTimeMillis()
                         return Transaction.success(currentData)
                     }
                     override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
@@ -417,7 +435,8 @@ class ChatRepository(
                         when {
                             error != null -> continuation.resumeWith(Result.failure(error.toException()))
                             !committed -> continuation.resumeWith(Result.failure(IllegalStateException("Не удалось обновить подписку")))
-                            else -> continuation.resume(Unit)
+                            else -> continuation.resume(snapshot?.child("participants")?.children
+                                ?.mapNotNull { it.getValue(String::class.java) }.orEmpty())
                         }
                     }
                 },
@@ -520,10 +539,9 @@ class ChatRepository(
             "Этот @username уже занят пользователем"
         }
 
-        val allChats = database.getReference("chats").get().await()
-        val ownedChannels = allChats.children.count { child ->
-            child.child("type").getValue(String::class.java) == "channel" &&
-                child.child("ownerUid").getValue(String::class.java) == profile.uid
+        val allChannels = database.getReference("publicChannels").get().await()
+        val ownedChannels = allChannels.children.count { child ->
+            child.child("ownerUid").getValue(String::class.java) == profile.uid
         }
         val maxOwned = when {
             profile.isOwner || profile.subscription == "super" -> 100
