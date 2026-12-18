@@ -1356,11 +1356,19 @@ private fun RoomInfoDialog(
     repository: ChatRepository,
     wallpaperId: String,
     onWallpaperChange: (String) -> Unit,
+    onChatUpdated: (ChatItem) -> Unit,
+    onLeaveGroup: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var showAddMembers by remember { mutableStateOf(false) }
     var memberCount by remember(chat.id) { mutableStateOf(chat.participants.size) }
     var members by remember(chat.id) { mutableStateOf(emptyList<UserSearchResult>()) }
+    var adminUids by remember(chat.id) { mutableStateOf(chat.admins) }
+    var pendingRemoval by remember { mutableStateOf<UserSearchResult?>(null) }
+    var confirmLeave by remember { mutableStateOf(false) }
+    LaunchedEffect(chat.admins) { adminUids = chat.admins }
     LaunchedEffect(chat.id, memberCount) {
         runCatching { repository.loadRoomMembers(chat) }
             .onSuccess { members = it }
@@ -1424,7 +1432,7 @@ private fun RoomInfoDialog(
                     )
                     members.forEach { member ->
                         val memberIsOwner = member.uid == chat.ownerUid
-                        val memberIsAdmin = member.uid in chat.admins
+                        val memberIsAdmin = member.uid in adminUids
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -1462,6 +1470,32 @@ private fun RoomInfoDialog(
                                     )
                                 }
                             }
+                            if (chat.type == "group" && chat.ownerUid == profile.uid && !memberIsOwner) {
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            runCatching {
+                                                repository.setGroupAdmin(profile, chat, member.uid, !memberIsAdmin)
+                                            }.onSuccess { updated ->
+                                                adminUids = updated.admins
+                                                onChatUpdated(updated)
+                                            }.onFailure {
+                                                Toast.makeText(context, it.message ?: "Не удалось изменить роль", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        if (memberIsAdmin) Icons.Outlined.Shield else Icons.Outlined.ShieldPerson,
+                                        if (memberIsAdmin) "Снять права администратора" else "Назначить администратором",
+                                        tint = if (memberIsAdmin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                IconButton(onClick = { pendingRemoval = member }) {
+                                    Icon(Icons.Outlined.PersonRemove, "Удалить участника", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
+                                }
+                            }
                         }
                     }
                 } else if (chat.type == "direct") {
@@ -1497,6 +1531,12 @@ private fun RoomInfoDialog(
                 if (chat.type == "group" && chat.ownerUid == profile.uid) {
                     TextButton(onClick = { showAddMembers = true }) { Text("Добавить участника") }
                 }
+                if (chat.type == "group" && chat.ownerUid != profile.uid && profile.uid in chat.participants) {
+                    TextButton(
+                        onClick = { confirmLeave = true },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) { Text("Покинуть группу") }
+                }
                 TextButton(onClick = onDismiss) { Text("Готово") }
             }
         }
@@ -1507,7 +1547,62 @@ private fun RoomInfoDialog(
             chat = chat,
             repository = repository,
             onDismiss = { showAddMembers = false },
-            onAdded = { memberCount = it }
+            onAdded = { updated ->
+                memberCount = updated.participants.size
+                adminUids = updated.admins
+                onChatUpdated(updated)
+            }
+        )
+    }
+    pendingRemoval?.let { member ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoval = null },
+            title = { Text("Удалить участника?") },
+            text = { Text("@${member.nickname} потеряет доступ к новым сообщениям. Ключ группы будет обновлён.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRemoval = null
+                        scope.launch {
+                            runCatching { repository.removeGroupMember(profile, chat, member.uid) }
+                                .onSuccess { updated ->
+                                    memberCount = updated.participants.size
+                                    adminUids = updated.admins
+                                    onChatUpdated(updated)
+                                    members = members.filterNot { it.uid == member.uid }
+                                }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "Не удалось удалить участника", Toast.LENGTH_LONG).show()
+                                }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Удалить") }
+            },
+            dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text("Отмена") } }
+        )
+    }
+    if (confirmLeave) {
+        AlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            title = { Text("Покинуть группу?") },
+            text = { Text("Ваш доступ будет удалён. Ключ группы изменится, чтобы новые сообщения не могли читать ушедшие участники.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmLeave = false
+                        scope.launch {
+                            runCatching { repository.leaveGroup(profile, chat) }
+                                .onSuccess { onLeaveGroup() }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "Не удалось покинуть группу", Toast.LENGTH_LONG).show()
+                                }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Покинуть") }
+            },
+            dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("Отмена") } }
         )
     }
 }
@@ -1518,7 +1613,7 @@ private fun AddMembersDialog(
     chat: ChatItem,
     repository: ChatRepository,
     onDismiss: () -> Unit,
-    onAdded: (Int) -> Unit
+    onAdded: (ChatItem) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -1548,7 +1643,7 @@ private fun AddMembersDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (chat.type == "channel") "Добавить подписчиков" else "Добавить участников") },
+        title = { Text("Добавить участников") },
         text = {
             Column(
                 Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
@@ -1580,7 +1675,7 @@ private fun AddMembersDialog(
                     }
                 }
                 if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                Text("Новые участники получат персонально зашифрованную копию ключа комнаты.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                Text("После добавления будет создана новая версия ключа. История до вступления останется недоступной новичкам.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
             }
         },
         confirmButton = {
@@ -1591,7 +1686,7 @@ private fun AddMembersDialog(
                     scope.launch {
                         runCatching { repository.addMembers(profile, chat, selected.keys.toList()) }
                             .onSuccess {
-                                onAdded(it.participants.size)
+                                onAdded(it)
                                 Toast.makeText(context, "Участники добавлены", Toast.LENGTH_SHORT).show()
                                 onDismiss()
                             }
