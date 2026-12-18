@@ -152,6 +152,40 @@ class ChatRepository(
         return if (chat.type == "channel") "Канал" else "Группа"
     }
 
+    suspend fun loadContacts(profile: QuartaProfile): List<UserSearchResult> {
+        val contactSnapshot = database.getReference("users/${profile.uid}/contacts").get().await()
+        val contactUids = contactSnapshot.children.mapNotNull { it.getValue(String::class.java) }
+        return contactUids.mapNotNull { uid ->
+            val user = database.getReference("users/$uid").get().await()
+            if (!user.exists()) return@mapNotNull null
+            UserSearchResult(
+                uid = uid,
+                nickname = user.child("nickname").getValue(String::class.java).orEmpty(),
+                firstName = user.child("firstName").getValue(String::class.java).orEmpty(),
+                lastName = user.child("lastName").getValue(String::class.java).orEmpty(),
+                bio = user.child("bio").getValue(String::class.java).orEmpty(),
+                profileColor = user.child("profileColor").getValue(String::class.java) ?: "#487898",
+                verified = user.child("verified").getValue(Boolean::class.java) == true ||
+                    user.child("subscription").getValue(String::class.java) == "owner"
+            )
+        }
+    }
+
+    suspend fun addContact(profile: QuartaProfile, targetUid: String) {
+        require(targetUid != profile.uid) { "Нельзя добавить самого себя" }
+        val target = database.getReference("users/$targetUid").get().await()
+        check(target.exists()) { "Пользователь не найден" }
+        val reference = database.getReference("users/${profile.uid}/contacts")
+        val current = reference.get().await().children.mapNotNull { it.getValue(String::class.java) }
+        if (targetUid !in current) reference.setValue(current + targetUid).await()
+    }
+
+    suspend fun removeContact(profile: QuartaProfile, targetUid: String) {
+        val reference = database.getReference("users/${profile.uid}/contacts")
+        val current = reference.get().await().children.mapNotNull { it.getValue(String::class.java) }
+        if (targetUid in current) reference.setValue(current.filterNot { it == targetUid }).await()
+    }
+
     suspend fun searchUsers(query: String, currentUid: String): List<UserSearchResult> {
         val term = query.trim().removePrefix("@").lowercase()
         if (term.isBlank()) return emptyList()
