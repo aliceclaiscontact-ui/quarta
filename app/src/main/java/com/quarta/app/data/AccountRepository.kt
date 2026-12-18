@@ -24,6 +24,7 @@ data class QuartaProfile(
     val profileColor: String = "#487898",
     val emojiStatus: String = "",
     val customStatus: String = "",
+    val customStatusExpiresAt: Long? = null,
     val personalChannelId: String = "",
     val subscription: String = "free",
     val phoneNumber: String = "",
@@ -200,16 +201,45 @@ class AccountRepository(context: Context) {
         current: QuartaProfile,
         firstName: String,
         lastName: String,
-        bio: String
+        bio: String,
+        profileColor: String,
+        emojiStatus: String,
+        customStatus: String,
+        customStatusExpiresAt: Long?
     ): QuartaProfile {
         require(firstName.isNotBlank()) { "Имя не может быть пустым" }
+        require(bio.length <= 500) { "Биография слишком длинная" }
+        require(customStatus.length <= 60) { "Статус слишком длинный" }
+        require(profileColor.matches(Regex("^#[0-9A-Fa-f]{6}$"))) { "Некорректный цвет профиля" }
         val app = firebaseApp(current.nickname)
         val auth = FirebaseAuth.getInstance(app)
         val database = FirebaseDatabase.getInstance(app)
         check(auth.currentUser?.uid == current.uid) { "Сессия аккаунта изменилась" }
-        val updated = current.copy(firstName = firstName.trim(), lastName = lastName.trim(), bio = bio.trim())
+
+        val normalizedStatus = customStatus.trim()
+        val activeExpiry = if (normalizedStatus.isBlank()) null
+            else (customStatusExpiresAt ?: (System.currentTimeMillis() + 24L * 60L * 60L * 1000L))
+        val updated = current.copy(
+            firstName = firstName.trim(),
+            lastName = lastName.trim(),
+            bio = bio.trim(),
+            profileColor = profileColor,
+            emojiStatus = emojiStatus,
+            customStatus = normalizedStatus,
+            customStatusExpiresAt = activeExpiry
+        )
         database.getReference("users/${current.uid}").updateChildren(
-            mapOf("firstName" to updated.firstName, "lastName" to updated.lastName, "bio" to updated.bio)
+            mapOf(
+                "firstName" to updated.firstName,
+                "lastName" to updated.lastName,
+                "bio" to updated.bio,
+                "profileColor" to updated.profileColor,
+                "emojiStatus" to updated.emojiStatus,
+                "customStatus" to if (normalizedStatus.isBlank()) null else mapOf(
+                    "text" to normalizedStatus,
+                    "expiresAt" to activeExpiry
+                )
+            )
         ).await()
         return updated
     }
@@ -264,7 +294,7 @@ class AccountRepository(context: Context) {
             bio = snapshot.child("bio").getValue(String::class.java).orEmpty(),
             profileColor = snapshot.child("profileColor").getValue(String::class.java) ?: "#487898",
             emojiStatus = snapshot.child("emojiStatus").getValue(String::class.java).orEmpty(),
-            customStatus = snapshot.child("customStatus/text").getValue(String::class.java).orEmpty(),
+            customStatus = snapshot.child("customStatus/text").getValue(String::class.java).orEmpty().let { value ->\n                val expiry = snapshot.child("customStatus/expiresAt").getValue(Long::class.java)\n                if (expiry != null && expiry <= System.currentTimeMillis()) "" else value\n            },\n            customStatusExpiresAt = snapshot.child("customStatus/expiresAt").getValue(Long::class.java),
             personalChannelId = snapshot.child("personalChannelId").getValue(String::class.java).orEmpty(),
             subscription = snapshot.child("subscription").getValue(String::class.java) ?: "free",
             phoneNumber = snapshot.child("phoneNumber").getValue(String::class.java).orEmpty(),
