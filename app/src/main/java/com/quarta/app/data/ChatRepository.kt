@@ -20,11 +20,15 @@ data class ChatItem(
     val ownerUid: String,
     val admins: List<String>,
     val updatedAt: Long,
-    val isVerified: Boolean = false
+    val isVerified: Boolean = false,
+    val keyIssuerUid: String = "",
+    val encryptedKeys: Map<String, EncryptedKeyPackage> = emptyMap()
 ) {
     fun peerUid(myUid: String): String? =
         if (type == "direct") participants.firstOrNull { it != myUid } else null
 }
+
+data class EncryptedKeyPackage(val ciphertext: String, val iv: String)
 
 data class ChatMessage(
     val id: String,
@@ -199,6 +203,89 @@ class ChatRepository(
         return parseChat(reference.get().await()) ?: error("Не удалось открыть переписку")
     }
 
+    suspend fun createGroup(
+        profile: QuartaProfile,
+        title: String,
+        memberUids: List<String>,
+        description: String = ""
+    ): ChatItem {
+        val cleanTitle = title.trim()
+        require(cleanTitle.isNotEmpty()) { "Укажите название группы" }
+        require(cleanTitle.length <= 60) { "Название слишком длинное" }
+        val participants = (memberUids + profile.uid).distinct()
+        require(participants.size >= 2) { "Добавьте хотя бы одного участника" }
+        require(participants.size <= 100) { "В группе может быть не более 100 участников на этом этапе" }
+
+        val chatId = "group_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        val key = E2eeCrypto.generateChatKeyBase64()
+        val wrappedKeys = wrapKeyForParticipants(profile, participants, key)
+        val now = System.currentTimeMillis()
+        database.getReference("chats/$chatId").setValue(
+            mapOf(
+                "id" to chatId,
+                "type" to "group",
+                "title" to cleanTitle,
+                "description" to description.trim(),
+                "participants" to participants,
+                "ownerUid" to profile.uid,
+                "admins" to listOf(profile.uid),
+                "keyIssuerUid" to profile.uid,
+                "encryptedKeys" to wrappedKeys,
+                "createdAt" to now,
+                "updatedAt" to now
+            )
+        ).await()
+        return parseChat(database.getReference("chats/$chatId").get().await())
+            ?: error("Не удалось создать группу")
+    }
+
+    suspend fun createChannel(
+        profile: QuartaProfile,
+        title: String,
+        description: String = ""
+    ): ChatItem {
+        val cleanTitle = title.trim()
+        require(cleanTitle.isNotEmpty()) { "Укажите название канала" }
+        require(cleanTitle.length <= 60) { "Название слишком длинное" }
+
+        val chatId = "channel_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        val key = E2eeCrypto.generateChatKeyBase64()
+        val wrappedKeys = wrapKeyForParticipants(profile, listOf(profile.uid), key)
+        val now = System.currentTimeMillis()
+        database.getReference("chats/$chatId").setValue(
+            mapOf(
+                "id" to chatId,
+                "type" to "channel",
+                "title" to cleanTitle,
+                "description" to description.trim(),
+                "participants" to listOf(profile.uid),
+                "ownerUid" to profile.uid,
+                "admins" to listOf(profile.uid),
+                "keyIssuerUid" to profile.uid,
+                "encryptedKeys" to wrappedKeys,
+                "createdAt" to now,
+                "updatedAt" to now
+            )
+        ).await()
+        return parseChat(database.getReference("chats/$chatId").get().await())
+            ?: error("Не удалось создать канал")
+    }
+
+    private suspend fun wrapKeyForParticipants(
+        issuer: QuartaProfile,
+        participants: List<String>,
+        rawChatKeyBase64: String
+    ): Map<String, Map<String, String>> {
+        val issuerPrivateKey = accounts.privateKeyFor(issuer)
+        val result = mutableMapOf<String, Map<String, String>>()
+        participants.forEach { uid ->
+            val memberPublicKey = if (uid == issuer.uid) issuer.publicKeyJwkJson else loadPublicJwk(uid)
+            val wrapped = E2eeCrypto.wrapChatKeyForMember(rawChatKeyBase64, issuerPrivateKey, memberPublicKey)
+            result[uid] = mapOf("ciphertext" to wrapped.ciphertext, "iv" to wrapped.iv)
+        }
+        return result
+    }
+
     suspend fun sendText(
         profile: QuartaProfile,
         chat: ChatItem,
@@ -284,19 +371,26 @@ class ChatRepository(
 
     private suspend fun chatKey(profile: QuartaProfile, chat: ChatItem): SecretKey {
         chatKeys[chat.id]?.let { return it }
-        val otherPublicJwk = when (chat.type) {
-            "favorites" -> profile.publicKeyJwkJson
+        val myPrivateKey = accounts.privateKeyFor(profile)
+        val key = when (chat.type) {
+            "favorites" -> E2eeCrypto.deriveSharedKey(myPrivateKey, profile.publicKeyJwkJson, chat.id)
             "direct" -> {
                 val otherUid = chat.peerUid(profile.uid) ?: error("В личном чате нет второго участника")
-                loadPublicJwk(otherUid)
+                E2eeCrypto.deriveSharedKey(myPrivateKey, loadPublicJwk(otherUid), chat.id)
             }
-            else -> error("Ключи групп и каналов будут подключены отдельным этапом")
+            "group", "channel" -> {
+                val wrapped = chat.encryptedKeys[profile.uid]
+                    ?: error("Для этого аккаунта не найден ключ комнаты")
+                val issuerUid = chat.keyIssuerUid.ifBlank { chat.ownerUid }
+                val issuerPublicKey = if (issuerUid == profile.uid) profile.publicKeyJwkJson else loadPublicJwk(issuerUid)
+                E2eeCrypto.unwrapChatKeyForMember(
+                    E2eeCrypto.EncryptedMessage(wrapped.ciphertext, wrapped.iv),
+                    myPrivateKey,
+                    issuerPublicKey
+                )
+            }
+            else -> error("Неизвестный тип беседы")
         }
-        val key = E2eeCrypto.deriveSharedKey(
-            accounts.privateKeyFor(profile),
-            otherPublicJwk,
-            chat.id
-        )
         chatKeys[chat.id] = key
         return key
     }
@@ -327,7 +421,14 @@ class ChatRepository(
             ownerUid = snapshot.child("ownerUid").getValue(String::class.java).orEmpty(),
             admins = snapshot.child("admins").children.mapNotNull { it.getValue(String::class.java) },
             updatedAt = snapshot.child("updatedAt").getValue(Long::class.java) ?: 0L,
-            isVerified = snapshot.child("verified").getValue(Boolean::class.java) == true
+            isVerified = snapshot.child("verified").getValue(Boolean::class.java) == true,
+            keyIssuerUid = snapshot.child("keyIssuerUid").getValue(String::class.java).orEmpty(),
+            encryptedKeys = snapshot.child("encryptedKeys").children.associate { member ->
+                member.key.orEmpty() to EncryptedKeyPackage(
+                    ciphertext = member.child("ciphertext").getValue(String::class.java).orEmpty(),
+                    iv = member.child("iv").getValue(String::class.java).orEmpty()
+                )
+            }.filterValues { it.ciphertext.isNotBlank() && it.iv.isNotBlank() }
         )
     }
 
