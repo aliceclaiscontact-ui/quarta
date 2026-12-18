@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -133,6 +134,17 @@ private enum class MainTab(val title: String, val icon: ImageVector) {
     Profile("Профиль", Icons.Outlined.PersonOutline),
     Settings("Настройки", Icons.Outlined.Settings)
 }
+
+private data class ProfileEditDraft(
+    val firstName: String,
+    val lastName: String,
+    val bio: String,
+    val profileColor: String,
+    val emojiStatus: String,
+    val customStatus: String,
+    val customStatusExpiresAt: Long?,
+    val personalChannelId: String
+)
 
 @Composable
 private fun QuartaRoot() {
@@ -279,12 +291,30 @@ private fun QuartaRoot() {
                     }
                 )
                 MainTab.Profile -> ProfileScreen(
-                    profile = profile!!,
-                    onSave = { first, last, bio ->
+                    profile = activeProfile,
+                    repository = chatRepository,
+                    onSave = { draft ->
                         scope.launch {
-                            runCatching { repository.updateProfile(profile!!, first, last, bio) }
-                                .onSuccess { profile = it; Toast.makeText(context, "Профиль сохранён", Toast.LENGTH_SHORT).show() }
-                                .onFailure { Toast.makeText(context, it.message ?: "Ошибка сохранения", Toast.LENGTH_LONG).show() }
+                            runCatching {
+                                repository.updateProfile(
+                                    activeProfile,
+                                    draft.firstName,
+                                    draft.lastName,
+                                    draft.bio,
+                                    draft.profileColor,
+                                    draft.emojiStatus,
+                                    draft.customStatus,
+                                    draft.customStatusExpiresAt,
+                                    draft.personalChannelId
+                                )
+                            }
+                                .onSuccess {
+                                    profile = it
+                                    Toast.makeText(context, "Профиль сохранён", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "Ошибка сохранения", Toast.LENGTH_LONG).show()
+                                }
                         }
                     }
                 )
@@ -1331,13 +1361,21 @@ private fun SearchScreen() {
 @Composable
 private fun ProfileScreen(
     profile: QuartaProfile,
-    onSave: (String, String, String) -> Unit
+    repository: ChatRepository,
+    onSave: (ProfileEditDraft) -> Unit
 ) {
     var editorOpen by remember { mutableStateOf(false) }
+    var channels by remember(profile.uid) { mutableStateOf(emptyList<ChatItem>()) }
     val bannerColor = remember(profile.profileColor) {
         runCatching { Color(AndroidColor.parseColor(profile.profileColor)) }
             .getOrDefault(Color(0xFF527C99))
     }
+
+    LaunchedEffect(profile.uid) {
+        runCatching { repository.loadOwnedChannels(profile) }
+            .onSuccess { channels = it }
+    }
+
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             Spacer(Modifier.height(16.dp))
@@ -1368,7 +1406,13 @@ private fun ProfileScreen(
                 Column(Modifier.fillMaxWidth().padding(20.dp)) {
                     Row(verticalAlignment = Alignment.Top) {
                         Column(Modifier.weight(1f)) {
-                            Text(profile.displayName, color = MaterialTheme.colorScheme.onSurface, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(profile.displayName, color = MaterialTheme.colorScheme.onSurface, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                                if (profile.emojiStatus.isNotBlank()) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(profile.emojiStatus, fontSize = 18.sp)
+                                }
+                            }
                             Spacer(Modifier.height(5.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF5AD48A)))
@@ -1384,13 +1428,28 @@ private fun ProfileScreen(
                     ProfileField("Имя пользователя", "@${profile.nickname}")
                     Spacer(Modifier.height(12.dp))
                     ProfileField("Биография", profile.bio.ifBlank { "Описание не указано" })
-                    if (profile.customStatus.isNotBlank()) {
+                    if (profile.customStatus.isNotBlank() &&
+                        (profile.customStatusExpiresAt == null || profile.customStatusExpiresAt > System.currentTimeMillis())
+                    ) {
                         Spacer(Modifier.height(12.dp))
-                        ProfileField("Статус", profile.customStatus)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "“${profile.customStatus}”",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp,
+                                fontStyle = FontStyle.Italic,
+                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp)
+                            )
+                        }
                     }
                     if (profile.personalChannelId.isNotBlank()) {
+                        val channel = channels.firstOrNull { it.id == profile.personalChannelId }
                         Spacer(Modifier.height(12.dp))
-                        ProfileField("Личный канал", profile.personalChannelId)
+                        ProfileField("Личный канал", channel?.title ?: profile.personalChannelId)
                     }
                 }
             }
@@ -1399,9 +1458,10 @@ private fun ProfileScreen(
     if (editorOpen) {
         ProfileEditorDialog(
             profile = profile,
+            channels = channels,
             onDismiss = { editorOpen = false },
-            onSave = { first, last, bio ->
-                onSave(first, last, bio)
+            onSave = { draft ->
+                onSave(draft)
                 editorOpen = false
             }
         )
@@ -1429,27 +1489,173 @@ private fun ProfileField(label: String, value: String) {
 @Composable
 private fun ProfileEditorDialog(
     profile: QuartaProfile,
+    channels: List<ChatItem>,
     onDismiss: () -> Unit,
-    onSave: (String, String, String) -> Unit
+    onSave: (ProfileEditDraft) -> Unit
 ) {
     var first by remember { mutableStateOf(profile.firstName) }
     var last by remember { mutableStateOf(profile.lastName) }
     var bio by remember { mutableStateOf(profile.bio) }
+    var profileColor by remember { mutableStateOf(profile.profileColor) }
+    var emojiStatus by remember { mutableStateOf(profile.emojiStatus) }
+    var customStatus by remember { mutableStateOf(profile.customStatus) }
+    var statusHours by remember { mutableIntStateOf(24) }
+    var personalChannelId by remember { mutableStateOf(profile.personalChannelId) }
+    var channelMenuExpanded by remember { mutableStateOf(false) }
+    val hasPlus = profile.isOwner || profile.subscription != "free"
+    val colorOptions = listOf(
+        "#487898", "#5B43D6", "#0D9488", "#D97706", "#E11D48",
+        "#2563EB", "#7C3AED", "#059669", "#DB2777", "#4F46E5"
+    )
+    val emojiOptions = listOf("", "💎", "🔥", "⚡", "🚀", "👑", "🛡️", "🌟", "💜", "🦊", "❄️")
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Редактирование профиля") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 540.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(11.dp)
+            ) {
                 QInput(first, { first = it }, "Имя")
                 QInput(last, { last = it }, "Фамилия")
                 OutlinedTextField(
-                    value = bio, onValueChange = { bio = it },
-                    label = { Text("Биография") }, minLines = 3,
-                    shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()
+                    value = bio,
+                    onValueChange = { bio = it.take(500) },
+                    label = { Text("Биография") },
+                    minLines = 2,
+                    maxLines = 4,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
                 )
+
+                SectionTitle("Цвет шапки профиля")
+                Text(
+                    if (hasPlus) "Выбери один из фирменных цветов Quarta." else "Цвет шапки профиля доступен с Quarta+.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+                colorOptions.chunked(5).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        row.forEach { hex ->
+                            val swatch = Color(AndroidColor.parseColor(hex))
+                            Surface(
+                                onClick = { if (hasPlus) profileColor = hex },
+                                enabled = hasPlus,
+                                color = swatch,
+                                shape = CircleShape,
+                                border = if (profileColor.equals(hex, true)) BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface) else null,
+                                modifier = Modifier.size(31.dp)
+                            ) {}
+                        }
+                    }
+                }
+
+                SectionTitle("Эмодзи-статус")
+                Text(
+                    if (hasPlus) "Значок появится рядом с именем." else "Эмодзи-статус доступен с Quarta+.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+                emojiOptions.chunked(6).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        row.forEach { emoji ->
+                            FilterChip(
+                                selected = emojiStatus == emoji,
+                                onClick = { if (hasPlus) emojiStatus = emoji },
+                                enabled = hasPlus,
+                                label = { Text(emoji.ifBlank { "Нет" }, fontSize = 12.sp) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(6 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+
+                SectionTitle("Временный статус")
+                OutlinedTextField(
+                    value = customStatus,
+                    onValueChange = { customStatus = it.take(60) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Текст статуса") },
+                    placeholder = { Text("Например: Не беспокоить") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1 to "1 час", 24 to "1 день", 168 to "1 неделя").forEach { (hours, label) ->
+                        FilterChip(
+                            selected = statusHours == hours,
+                            onClick = { statusHours = hours },
+                            label = { Text(label, fontSize = 10.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                SectionTitle("Личный канал в профиле")
+                Box {
+                    OutlinedButton(
+                        onClick = { channelMenuExpanded = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(Icons.Outlined.Campaign, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            channels.firstOrNull { it.id == personalChannelId }?.title
+                                ?: if (personalChannelId.isBlank()) "Не отображать канал" else "Выбранный канал"
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Icon(Icons.Outlined.ExpandMore, null)
+                    }
+                    DropdownMenu(
+                        expanded = channelMenuExpanded,
+                        onDismissRequest = { channelMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Не отображать канал") },
+                            onClick = {
+                                personalChannelId = ""
+                                channelMenuExpanded = false
+                            }
+                        )
+                        channels.forEach { channel ->
+                            DropdownMenuItem(
+                                text = { Text(channel.title.ifBlank { "Канал Quarta" }) },
+                                onClick = {
+                                    personalChannelId = channel.id
+                                    channelMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+                if (channels.isEmpty()) {
+                    Text("У тебя пока нет собственных каналов. Создать канал можно в разделе «Чаты».", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(first, last, bio) }) { Text("Готово") } },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val expiresAt = if (customStatus.isBlank()) null
+                        else System.currentTimeMillis() + statusHours * 60L * 60L * 1000L
+                    onSave(
+                        ProfileEditDraft(
+                            firstName = first,
+                            lastName = last,
+                            bio = bio,
+                            profileColor = if (hasPlus) profileColor else profile.profileColor,
+                            emojiStatus = if (hasPlus) emojiStatus else profile.emojiStatus,
+                            customStatus = customStatus.trim(),
+                            customStatusExpiresAt = expiresAt,
+                            personalChannelId = personalChannelId
+                        )
+                    )
+                }
+            ) { Text("Готово") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
 }
