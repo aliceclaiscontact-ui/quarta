@@ -847,35 +847,36 @@ private fun ChatRoomScreen(
     title: String,
     repository: ChatRepository,
     onBack: () -> Unit
-) {
+) {    var roomChat by remember(roomChat.id) { mutableStateOf(roomChat) }
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    var messages by remember(chat.id) { mutableStateOf(emptyList<ChatMessage>()) }
-    var decrypted by remember(chat.id) { mutableStateOf(emptyList<DecryptedMessage>()) }
-    var draft by rememberSaveable(chat.id) { mutableStateOf("") }
+    var messages by remember(roomChat.id) { mutableStateOf(emptyList<ChatMessage>()) }
+    var decrypted by remember(roomChat.id) { mutableStateOf(emptyList<DecryptedMessage>()) }
+    var draft by rememberSaveable(roomChat.id) { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
-    var replyingTo by remember(chat.id) { mutableStateOf<ChatMessage?>(null) }
-    var someoneTyping by remember(chat.id) { mutableStateOf(false) }
-    var typingActive by remember(chat.id) { mutableStateOf(false) }
-    var typingJob by remember(chat.id) { mutableStateOf<Job?>(null) }
-    var selectedActionMessage by remember(chat.id) { mutableStateOf<DecryptedMessage?>(null) }
-    var editingMessage by remember(chat.id) { mutableStateOf<DecryptedMessage?>(null) }
-    var deletingMessage by remember(chat.id) { mutableStateOf<ChatMessage?>(null) }
+    var replyingTo by remember(roomChat.id) { mutableStateOf<ChatMessage?>(null) }
+    var someoneTyping by remember(roomChat.id) { mutableStateOf(false) }
+    var typingActive by remember(roomChat.id) { mutableStateOf(false) }
+    var typingJob by remember(roomChat.id) { mutableStateOf<Job?>(null) }
+    var selectedActionMessage by remember(roomChat.id) { mutableStateOf<DecryptedMessage?>(null) }
+    var editingMessage by remember(roomChat.id) { mutableStateOf<DecryptedMessage?>(null) }
+    var deletingMessage by remember(roomChat.id) { mutableStateOf<ChatMessage?>(null) }
     var editDraft by remember { mutableStateOf("") }
     var showRoomInfo by remember { mutableStateOf(false) }
-    var channelJoined by rememberSaveable(chat.id, profile.uid) {
-        mutableStateOf(chat.type != "channel" || chat.ownerUid == profile.uid || profile.uid in chat.participants)
+    var channelJoined by rememberSaveable(roomChat.id, profile.uid) {
+        mutableStateOf(roomChat.type != "channel" || roomChat.ownerUid == profile.uid || profile.uid in roomChat.participants)
     }
     var channelSubscribeLoading by remember { mutableStateOf(false) }
-    val isChannelPublisher = chat.type == "channel" &&
-        (chat.ownerUid == profile.uid || profile.uid in chat.admins)
+    val isChannelPublisher = roomChat.type == "channel" &&
+        (roomChat.ownerUid == profile.uid || profile.uid in roomChat.admins)
     val messageListState = rememberLazyListState()
     val wallpaperPrefs = remember {
         context.getSharedPreferences("quarta_chat_appearance", android.content.Context.MODE_PRIVATE)
     }
-    var wallpaperId by rememberSaveable(chat.id, profile.uid) {
-        mutableStateOf(wallpaperPrefs.getString("${profile.uid}_${chat.id}", "default") ?: "default")
+    var wallpaperId by rememberSaveable(roomChat.id, profile.uid) {
+        mutableStateOf(wallpaperPrefs.getString("${profile.uid}_${roomChat.id}", "default") ?: "default")
     }
     val wallpaperBrush = when (wallpaperId) {
         "aurora" -> Brush.verticalGradient(listOf(Color(0xFF102C36), Color(0xFF20233E), Color(0xFF181724)))
@@ -890,17 +891,17 @@ private fun ChatRoomScreen(
         if (value.isBlank()) {
             typingJob?.cancel()
             typingActive = false
-            scope.launch { runCatching { repository.setTyping(profile, chat, false) } }
+            scope.launch { runCatching { repository.setTyping(profile, roomChat, false) } }
             return
         }
         if (!typingActive) {
             typingActive = true
-            scope.launch { runCatching { repository.setTyping(profile, chat, true) } }
+            scope.launch { runCatching { repository.setTyping(profile, roomChat, true) } }
         }
         typingJob?.cancel()
         typingJob = scope.launch {
             delay(2_500)
-            runCatching { repository.setTyping(profile, chat, false) }
+            runCatching { repository.setTyping(profile, roomChat, false) }
             typingActive = false
         }
     }
@@ -911,13 +912,13 @@ private fun ChatRoomScreen(
         val replyId = replyingTo?.id
         typingJob?.cancel()
         typingActive = false
-        scope.launch { runCatching { repository.setTyping(profile, chat, false) } }
+        scope.launch { runCatching { repository.setTyping(profile, roomChat, false) } }
         draft = ""
         replyingTo = null
         focusManager.clearFocus()
         sending = true
         scope.launch {
-            runCatching { repository.sendText(profile, chat, text, replyId) }
+            runCatching { repository.sendText(profile, roomChat, text, replyId) }
                 .onFailure {
                     draft = text
                     Toast.makeText(context, it.message ?: "Не удалось отправить сообщение", Toast.LENGTH_LONG).show()
@@ -926,9 +927,9 @@ private fun ChatRoomScreen(
         }
     }
 
-    DisposableEffect(chat.id, profile.uid) {
+    DisposableEffect(roomChat.id, profile.uid) {
         val listener = repository.observeTyping(
-            chatId = chat.id,
+            chatId = roomChat.id,
             currentUid = profile.uid,
             onChanged = { someoneTyping = it },
             onError = { error = it.message ?: "Не удалось получить статус набора" }
@@ -937,32 +938,32 @@ private fun ChatRoomScreen(
             listener.remove()
             typingJob?.cancel()
             if (typingActive) {
-                scope.launch { runCatching { repository.setTyping(profile, chat, false) } }
+                scope.launch { runCatching { repository.setTyping(profile, roomChat, false) } }
             }
         }
     }
 
-    DisposableEffect(chat.id, profile.uid) {
+    DisposableEffect(roomChat.id, profile.uid) {
         val listener = repository.observeMessages(
-            chatId = chat.id,
+            chatId = roomChat.id,
             onChanged = { messages = it },
             onError = { error = it.message ?: "Не удалось получить сообщения" }
         )
         onDispose { listener.remove() }
     }
 
-    LaunchedEffect(messages, chat.id) {
+    LaunchedEffect(messages, roomChat.id) {
         if (messages.isEmpty()) {
             decrypted = emptyList()
         } else {
-            runCatching { repository.decryptMessages(profile, chat, messages) }
+            runCatching { repository.decryptMessages(profile, roomChat, messages) }
                 .onSuccess { decrypted = it }
                 .onFailure { error = it.message ?: "Ошибка расшифровки" }
-            repository.markMessagesRead(profile, chat, messages)
+            repository.markMessagesRead(profile, roomChat, messages)
         }
     }
 
-    LaunchedEffect(decrypted.size, chat.id) {
+    LaunchedEffect(decrypted.size, roomChat.id) {
         if (decrypted.isNotEmpty()) {
             messageListState.animateScrollToItem(decrypted.lastIndex)
         }
@@ -977,10 +978,10 @@ private fun ChatRoomScreen(
             Column(Modifier.weight(1f)) {
                 Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
                 Text(
-                    if (someoneTyping) "Печатает…" else when (chat.type) {
+                    if (someoneTyping) "Печатает…" else when (roomChat.type) {
                         "favorites" -> "Только вы"
-                        "group" -> "${chat.participants.size} участника · E2EE"
-                        "channel" -> "@${chat.nickname} · ${chat.participants.size} подписч."
+                        "group" -> "${roomChat.participants.size} участника · E2EE"
+                        "channel" -> "@${roomChat.nickname} · ${roomChat.participants.size} подписч."
                         else -> "Сквозное шифрование"
                     },
                     color = if (someoneTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1006,7 +1007,7 @@ private fun ChatRoomScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(decrypted, key = { it.message.id }) { item ->
-                    val own = chat.type != "channel" && item.message.senderUid == profile.uid
+                    val own = roomChat.type != "channel" && item.message.senderUid == profile.uid
                     val quotedText = item.message.replyTo?.let { id ->
                         decrypted.firstOrNull { it.message.id == id }?.text
                     }
@@ -1056,11 +1057,11 @@ private fun ChatRoomScreen(
                                                 Surface(
                                                     onClick = {
                                                         scope.launch {
-                                                            runCatching { repository.toggleReaction(profile, chat, item.message, emoji) }
+                                                            runCatching { repository.toggleReaction(profile, roomChat, item.message, emoji) }
                                                                 .onFailure { Toast.makeText(context, it.message ?: "Не удалось поставить реакцию", Toast.LENGTH_SHORT).show() }
                                                         }
                                                     },
-                                                    enabled = chat.type != "channel" || channelJoined,
+                                                    enabled = roomChat.type != "channel" || channelJoined,
                                                     color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
                                                     shape = RoundedCornerShape(99.dp)
                                                 ) {
@@ -1107,7 +1108,7 @@ private fun ChatRoomScreen(
             }
         }
 
-        if (chat.type == "channel" && !channelJoined) {
+        if (roomChat.type == "channel" && !channelJoined) {
             Surface(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 tonalElevation = 2.dp
@@ -1132,10 +1133,10 @@ private fun ChatRoomScreen(
                             if (!channelSubscribeLoading) {
                                 channelSubscribeLoading = true
                                 scope.launch {
-                                    runCatching { repository.subscribeToChannel(profile, chat) }
+                                    runCatching { repository.subscribeToChannel(profile, roomChat) }
                                         .onSuccess {
                                             channelJoined = true
-                                            Toast.makeText(context, "Вы подписались на @${chat.nickname}", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Вы подписались на @${roomChat.nickname}", Toast.LENGTH_SHORT).show()
                                         }
                                         .onFailure {
                                             Toast.makeText(context, it.message ?: "Не удалось подписаться", Toast.LENGTH_LONG).show()
@@ -1153,7 +1154,7 @@ private fun ChatRoomScreen(
                     }
                 }
             }
-        } else if (chat.type == "channel" && !isChannelPublisher) {
+        } else if (roomChat.type == "channel" && !isChannelPublisher) {
             Surface(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 tonalElevation = 2.dp
@@ -1170,7 +1171,7 @@ private fun ChatRoomScreen(
                     TextButton(
                         onClick = {
                             scope.launch {
-                                runCatching { repository.unsubscribeFromChannel(profile, chat) }
+                                runCatching { repository.unsubscribeFromChannel(profile, roomChat) }
                                     .onSuccess {
                                         channelJoined = false
                                         Toast.makeText(context, "Вы отписались от канала", Toast.LENGTH_SHORT).show()
@@ -1204,7 +1205,7 @@ private fun ChatRoomScreen(
                             value = draft,
                             onValueChange = { handleDraftChange(it) },
                             modifier = Modifier.weight(1f),
-                            placeholder = { Text(if (chat.type == "channel") "Новая публикация…" else "Сообщение…") },
+                            placeholder = { Text(if (roomChat.type == "channel") "Новая публикация…" else "Сообщение…") },
                             shape = RoundedCornerShape(22.dp),
                             maxLines = 5,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -1216,7 +1217,7 @@ private fun ChatRoomScreen(
                             enabled = draft.isNotBlank() && !sending,
                             modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Outlined.Send, if (chat.type == "channel") "Опубликовать" else "Отправить")
+                            Icon(Icons.Outlined.Send, if (roomChat.type == "channel") "Опубликовать" else "Отправить")
                         }
                     }
                 }
@@ -1227,7 +1228,7 @@ private fun ChatRoomScreen(
     selectedActionMessage?.let { selected ->
         AlertDialog(
             onDismissRequest = { selectedActionMessage = null },
-            title = { Text(if (selected.message.senderUid == profile.uid) "Ваше сообщение" else if (chat.type == "channel") "Публикация канала" else "Сообщение") },
+            title = { Text(if (selected.message.senderUid == profile.uid) "Ваше сообщение" else if (roomChat.type == "channel") "Публикация канала" else "Сообщение") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(selected.text, color = MaterialTheme.colorScheme.onSurface, maxLines = 4)
@@ -1238,7 +1239,7 @@ private fun ChatRoomScreen(
                                 selected = selected.message.reactions[profile.uid] == emoji,
                                 onClick = {
                                     scope.launch {
-                                        runCatching { repository.toggleReaction(profile, chat, selected.message, emoji) }
+                                        runCatching { repository.toggleReaction(profile, roomChat, selected.message, emoji) }
                                             .onFailure { Toast.makeText(context, it.message ?: "Не удалось поставить реакцию", Toast.LENGTH_SHORT).show() }
                                     }
                                     selectedActionMessage = null
@@ -1257,7 +1258,7 @@ private fun ChatRoomScreen(
                         selectedActionMessage = null
                     }) { Text("Ответить") }
                     if (selected.message.senderUid == profile.uid ||
-                        (chat.type == "channel" && (chat.ownerUid == profile.uid || profile.uid in chat.admins))
+                        (roomChat.type == "channel" && (roomChat.ownerUid == profile.uid || profile.uid in roomChat.admins))
                     ) {
                         TextButton(onClick = {
                             editDraft = selected.text
@@ -1295,7 +1296,7 @@ private fun ChatRoomScreen(
                     val updatedText = editDraft
                     editingMessage = null
                     scope.launch {
-                        runCatching { repository.editMessage(profile, chat, selected.message, updatedText) }
+                        runCatching { repository.editMessage(profile, roomChat, selected.message, updatedText) }
                             .onFailure { Toast.makeText(context, it.message ?: "Не удалось изменить сообщение", Toast.LENGTH_LONG).show() }
                     }
                 }) { Text("Сохранить") }
@@ -1314,7 +1315,7 @@ private fun ChatRoomScreen(
                     onClick = {
                         deletingMessage = null
                         scope.launch {
-                            runCatching { repository.deleteMessage(profile, chat, selected) }
+                            runCatching { repository.deleteMessage(profile, roomChat, selected) }
                                 .onFailure { Toast.makeText(context, it.message ?: "Не удалось удалить сообщение", Toast.LENGTH_LONG).show() }
                         }
                     },
@@ -1328,13 +1329,18 @@ private fun ChatRoomScreen(
     if (showRoomInfo) {
         RoomInfoDialog(
             profile = profile,
-            chat = chat,
+            chat = roomChat,
             title = title,
             repository = repository,
             wallpaperId = wallpaperId,
             onWallpaperChange = { selected ->
                 wallpaperId = selected
-                wallpaperPrefs.edit().putString("${profile.uid}_${chat.id}", selected).apply()
+                wallpaperPrefs.edit().putString("${profile.uid}_${roomChat.id}", selected).apply()
+            },
+            onChatUpdated = { updated -> roomChat = updated },
+            onLeaveGroup = {
+                showRoomInfo = false
+                onBack()
             },
             onDismiss = { showRoomInfo = false }
         )
