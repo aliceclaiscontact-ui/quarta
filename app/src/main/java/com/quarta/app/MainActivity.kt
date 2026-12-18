@@ -57,6 +57,7 @@ import com.quarta.app.data.ChatMessage
 import com.quarta.app.data.ChatRepository
 import com.quarta.app.data.DecryptedMessage
 import com.quarta.app.data.QuartaProfile
+import com.quarta.app.data.QuartaSession
 import com.quarta.app.data.UserSearchResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -227,6 +228,21 @@ private fun QuartaRoot() {
     }
 
     val activeProfile = profile!!
+    DisposableEffect(activeProfile.uid, activeProfile.nickname) {
+        val listener = repository.observeCurrentSessionRevocation(
+            profile = activeProfile,
+            onRevoked = {
+                scope.launch {
+                    repository.signOut(activeProfile.nickname, removeSessionRecord = false)
+                    savedAccounts = repository.savedAccounts()
+                    profile = null
+                    Toast.makeText(context, "Эта сессия завершена на другом устройстве", Toast.LENGTH_LONG).show()
+                }
+            },
+            onError = { error = it.message ?: "Не удалось проверить статус сессии" }
+        )
+        onDispose { listener.remove() }
+    }
     val chatRepository = remember(activeProfile.uid) {
         ChatRepository(repository.databaseFor(activeProfile), repository)
     }
@@ -328,6 +344,7 @@ private fun QuartaRoot() {
                 MainTab.Settings -> SettingsScreen(
                     profile = profile!!,
                     accounts = savedAccounts,
+                    accountRepository = repository,
                     themeMode = themeMode,
                     paletteId = paletteId,
                     onThemeModeChange = ::changeThemeMode,
@@ -2236,6 +2253,7 @@ private fun ProfileEditorDialog(
 private fun SettingsScreen(
     profile: QuartaProfile,
     accounts: List<String>,
+    accountRepository: AccountRepository,
     themeMode: String,
     paletteId: String,
     onThemeModeChange: (String) -> Unit,
@@ -2246,8 +2264,29 @@ private fun SettingsScreen(
     onSignOutAll: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var selectedSection by rememberSaveable { mutableStateOf("Аккаунты") }
     var cacheSize by remember { mutableLongStateOf(CacheCleaner.sizeBytes(context)) }
+    var sessions by remember { mutableStateOf(emptyList<QuartaSession>()) }
+    var sessionsLoading by remember { mutableStateOf(true) }
+    var sessionsError by remember { mutableStateOf<String?>(null) }
+    var sessionToRevoke by remember { mutableStateOf<QuartaSession?>(null) }
+    val currentSessionId = accountRepository.currentSessionId()
+
+    fun refreshSessions() {
+        scope.launch {
+            sessionsLoading = true
+            runCatching { accountRepository.loadSessions(profile) }
+                .onSuccess {
+                    sessions = it
+                    sessionsError = null
+                }
+                .onFailure { sessionsError = it.message ?: "Не удалось получить список сессий" }
+            sessionsLoading = false
+        }
+    }
+
+    LaunchedEffect(profile.uid) { refreshSessions() }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(18.dp))
@@ -2282,9 +2321,65 @@ private fun SettingsScreen(
                 SettingsRow(Icons.Outlined.AlternateEmail, "Имя пользователя", "@${profile.nickname}")
                 SettingsRow(Icons.Outlined.PhoneIphone, "Номер телефона", profile.phoneNumber.ifBlank { "Не привязан" })
                 Text("Номер телефона будет добавляться только после SMS-подтверждения. Неподтверждённые номера не сохраняются.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-                SectionTitle("Сессии")
-                SettingsRow(Icons.Outlined.Smartphone, "Это устройство", "Активная сессия")
-                Text("Сейчас отображается локальная сессия этого устройства. Управление другими устройствами и удалённое завершение ещё не подключены.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("Активные сессии")
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { refreshSessions() }) {
+                        Icon(Icons.Outlined.Refresh, "Обновить сессии", tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                Text(
+                    "Завершённые удалённо сессии автоматически выходят из аккаунта при следующем подключении.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+                when {
+                    sessionsLoading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    sessionsError != null -> Text(sessionsError!!, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                    sessions.isEmpty() -> Text("Список сессий пока пуст.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                    else -> sessions.forEach { session ->
+                        val isCurrent = session.id == currentSessionId
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(17.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 7.dp)
+                        ) {
+                            Row(
+                                Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    if (session.platform == "Android") Icons.Outlined.Smartphone else Icons.Outlined.Devices,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(session.deviceName, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    val activeText = if (session.lastActiveAt > 0L)
+                                        SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(session.lastActiveAt))
+                                    else "Время неизвестно"
+                                    Text(
+                                        when {
+                                            session.revoked -> "Завершена удалённо"
+                                            isCurrent -> "Это устройство · $activeText"
+                                            else -> "Последняя активность · $activeText"
+                                        },
+                                        color = if (session.revoked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                if (!isCurrent && !session.revoked) {
+                                    TextButton(onClick = { sessionToRevoke = session }) {
+                                        Text("Завершить", color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                                    }
+                                } else if (isCurrent && !session.revoked) {
+                                    Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
                 OutlinedButton(
                     onClick = onSignOut,
                     modifier = Modifier.fillMaxWidth(),
@@ -2395,6 +2490,33 @@ private fun SettingsScreen(
                 SettingsRow(Icons.Outlined.Devices, "Устройства", "Будет подключено в разделе сессий")
             }
         }
+    }
+
+    sessionToRevoke?.let { session ->
+        AlertDialog(
+            onDismissRequest = { sessionToRevoke = null },
+            title = { Text("Завершить сессию?") },
+            text = { Text("Устройство «${session.deviceName}» потеряет доступ к этому аккаунту. При следующем подключении Quarta выполнит выход.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        sessionToRevoke = null
+                        scope.launch {
+                            runCatching { accountRepository.revokeSession(profile, session.id) }
+                                .onSuccess {
+                                    Toast.makeText(context, "Сессия отозвана", Toast.LENGTH_SHORT).show()
+                                    refreshSessions()
+                                }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "Не удалось завершить сессию", Toast.LENGTH_LONG).show()
+                                }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Завершить") }
+            },
+            dismissButton = { TextButton(onClick = { sessionToRevoke = null }) { Text("Отмена") } }
+        )
     }
 }
 
