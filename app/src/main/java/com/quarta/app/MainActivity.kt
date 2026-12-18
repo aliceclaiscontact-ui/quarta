@@ -6,20 +6,25 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -831,7 +836,13 @@ private fun ChatRoomScreen(
     var decrypted by remember(chat.id) { mutableStateOf(emptyList<DecryptedMessage>()) }
     var draft by rememberSaveable(chat.id) { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    var replyingTo by remember(chat.id) { mutableStateOf<ChatMessage?>(null) }
+    var selectedActionMessage by remember(chat.id) { mutableStateOf<DecryptedMessage?>(null) }
+    var editingMessage by remember(chat.id) { mutableStateOf<DecryptedMessage?>(null) }
+    var deletingMessage by remember(chat.id) { mutableStateOf<ChatMessage?>(null) }
+    var editDraft by remember { mutableStateOf("") }
     var showRoomInfo by remember { mutableStateOf(false) }
+    val messageListState = rememberLazyListState()
     val wallpaperPrefs = remember {
         context.getSharedPreferences("quarta_chat_appearance", android.content.Context.MODE_PRIVATE)
     }
@@ -845,6 +856,24 @@ private fun ChatRoomScreen(
         else -> Brush.verticalGradient(listOf(MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.surface))
     }
     var error by remember { mutableStateOf<String?>(null) }
+
+    fun sendCurrentDraft() {
+        val text = draft.trim()
+        if (text.isBlank() || sending) return
+        val replyId = replyingTo?.id
+        draft = ""
+        replyingTo = null
+        focusManager.clearFocus()
+        sending = true
+        scope.launch {
+            runCatching { repository.sendText(profile, chat, text, replyId) }
+                .onFailure {
+                    draft = text
+                    Toast.makeText(context, it.message ?: "Не удалось отправить сообщение", Toast.LENGTH_LONG).show()
+                }
+            sending = false
+        }
+    }
 
     DisposableEffect(chat.id, profile.uid) {
         val listener = repository.observeMessages(
@@ -863,6 +892,12 @@ private fun ChatRoomScreen(
                 .onSuccess { decrypted = it }
                 .onFailure { error = it.message ?: "Ошибка расшифровки" }
             repository.markMessagesRead(profile, chat, messages)
+        }
+    }
+
+    LaunchedEffect(decrypted.size, chat.id) {
+        if (decrypted.isNotEmpty()) {
+            messageListState.animateScrollToItem(decrypted.lastIndex)
         }
     }
 
@@ -898,35 +933,80 @@ private fun ChatRoomScreen(
             }
         } else {
             LazyColumn(
+                state = messageListState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(decrypted, key = { it.message.id }) { item ->
                     val own = item.message.senderUid == profile.uid
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (own) Arrangement.End else Arrangement.Start
+                    val quotedText = item.message.replyTo?.let { id ->
+                        decrypted.firstOrNull { it.message.id == id }?.text
+                    }
+                    AnimatedVisibility(
+                        visible = true,
+                        enter = fadeIn(spring(stiffness = 520f)) +
+                            slideInVertically(initialOffsetY = { it / 10 }, animationSpec = spring(dampingRatio = 0.86f, stiffness = 460f)) +
+                            expandVertically(animationSpec = spring(dampingRatio = 0.86f, stiffness = 460f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Surface(
-                            color = if (own) Color(0xFF40365E) else MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(
-                                topStart = 20.dp,
-                                topEnd = 20.dp,
-                                bottomStart = if (own) 20.dp else 6.dp,
-                                bottomEnd = if (own) 6.dp else 20.dp
-                            ),
-                            modifier = Modifier.widthIn(max = 310.dp)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (own) Arrangement.End else Arrangement.Start
                         ) {
-                            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                Text(item.text, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(item.message.createdAt)),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 10.sp,
-                                    modifier = Modifier.align(Alignment.End)
-                                )
+                            Surface(
+                                color = if (own) Color(0xFF40365E) else MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(
+                                    topStart = 20.dp,
+                                    topEnd = 20.dp,
+                                    bottomStart = if (own) 20.dp else 6.dp,
+                                    bottomEnd = if (own) 6.dp else 20.dp
+                                ),
+                                modifier = Modifier
+                                    .widthIn(max = 310.dp)
+                                    .combinedClickable(
+                                        onClick = {},
+                                        onLongClick = { selectedActionMessage = item }
+                                    )
+                            ) {
+                                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                    if (item.message.replyTo != null) {
+                                        Text(
+                                            quotedText?.take(90) ?: "Ответ на сообщение",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                    }
+                                    Text(item.text, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.End,
+                                        modifier = Modifier.align(Alignment.End)
+                                    ) {
+                                        if (item.message.editedAt != null) {
+                                            Text("изменено  ", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp)
+                                        }
+                                        Text(
+                                            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(item.message.createdAt)),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 10.sp
+                                        )
+                                        if (own) {
+                                            Spacer(Modifier.width(4.dp))
+                                            val wasRead = item.message.readBy.any { it != profile.uid }
+                                            Icon(
+                                                if (wasRead) Icons.Outlined.DoneAll else Icons.Outlined.Done,
+                                                null,
+                                                tint = if (wasRead) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -935,62 +1015,124 @@ private fun ChatRoomScreen(
         }
 
         Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), tonalElevation = 2.dp) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Bottom
-            ) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("Сообщение…") },
-                    shape = RoundedCornerShape(22.dp),
-                    maxLines = 5,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(
-                        onSend = {
-                            if (draft.isNotBlank() && !sending) {
-                                val text = draft
-                                draft = ""
-                                focusManager.clearFocus()
-                                sending = true
-                                scope.launch {
-                                    runCatching { repository.sendText(profile, chat, text) }
-                                        .onFailure {
-                                            draft = text
-                                            Toast.makeText(context, it.message ?: "Не удалось отправить сообщение", Toast.LENGTH_LONG).show()
-                                        }
-                                    sending = false
-                                }
-                            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                replyingTo?.let { reply ->
+                    val preview = decrypted.firstOrNull { it.message.id == reply.id }?.text.orEmpty().take(110)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Ответ на сообщение", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(preview, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
                         }
+                        IconButton(onClick = { replyingTo = null }) {
+                            Icon(Icons.Outlined.Close, "Отменить ответ")
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.Bottom) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("Сообщение…") },
+                        shape = RoundedCornerShape(22.dp),
+                        maxLines = 5,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendCurrentDraft() })
                     )
-                )
-                Spacer(Modifier.width(8.dp))
-                FilledIconButton(
-                    onClick = {
-                        val text = draft
-                        if (text.isNotBlank() && !sending) {
-                            draft = ""
-                            focusManager.clearFocus()
-                            sending = true
-                            scope.launch {
-                                runCatching { repository.sendText(profile, chat, text) }
-                                    .onFailure {
-                                        draft = text
-                                        Toast.makeText(context, it.message ?: "Не удалось отправить сообщение", Toast.LENGTH_LONG).show()
-                                    }
-                                sending = false
-                            }
-                        }
-                    },
-                    enabled = draft.isNotBlank() && !sending,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(Icons.Outlined.Send, "Отправить")
+                    Spacer(Modifier.width(8.dp))
+                    FilledIconButton(
+                        onClick = { sendCurrentDraft() },
+                        enabled = draft.isNotBlank() && !sending,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Outlined.Send, "Отправить")
+                    }
                 }
             }
         }
+    }
+
+    selectedActionMessage?.let { selected ->
+        AlertDialog(
+            onDismissRequest = { selectedActionMessage = null },
+            title = { Text(if (selected.message.senderUid == profile.uid) "Ваше сообщение" else "Сообщение") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(selected.text, color = MaterialTheme.colorScheme.onSurface, maxLines = 4)
+                    Text("Действия", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                }
+            },
+            confirmButton = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
+                        replyingTo = selected.message
+                        selectedActionMessage = null
+                    }) { Text("Ответить") }
+                    if (selected.message.senderUid == profile.uid) {
+                        TextButton(onClick = {
+                            editDraft = selected.text
+                            editingMessage = selected
+                            selectedActionMessage = null
+                        }) { Text("Изменить") }
+                        TextButton(onClick = {
+                            deletingMessage = selected.message
+                            selectedActionMessage = null
+                        }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                            Text("Удалить")
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    editingMessage?.let { selected ->
+        AlertDialog(
+            onDismissRequest = { editingMessage = null },
+            title = { Text("Изменить сообщение") },
+            text = {
+                OutlinedTextField(
+                    value = editDraft,
+                    onValueChange = { editDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    maxLines = 5,
+                    shape = RoundedCornerShape(16.dp)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val updatedText = editDraft
+                    editingMessage = null
+                    scope.launch {
+                        runCatching { repository.editMessage(profile, chat, selected.message, updatedText) }
+                            .onFailure { Toast.makeText(context, it.message ?: "Не удалось изменить сообщение", Toast.LENGTH_LONG).show() }
+                    }
+                }) { Text("Сохранить") }
+            },
+            dismissButton = { TextButton(onClick = { editingMessage = null }) { Text("Отмена") } }
+        )
+    }
+
+    deletingMessage?.let { selected ->
+        AlertDialog(
+            onDismissRequest = { deletingMessage = null },
+            title = { Text("Удалить сообщение?") },
+            text = { Text("Оно будет удалено у всех участников этой беседы.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deletingMessage = null
+                        scope.launch {
+                            runCatching { repository.deleteMessage(profile, chat, selected) }
+                                .onFailure { Toast.makeText(context, it.message ?: "Не удалось удалить сообщение", Toast.LENGTH_LONG).show() }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Удалить") }
+            },
+            dismissButton = { TextButton(onClick = { deletingMessage = null }) { Text("Отмена") } }
+        )
     }
 
     if (showRoomInfo) {
