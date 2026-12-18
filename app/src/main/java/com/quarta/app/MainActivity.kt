@@ -1551,7 +1551,7 @@ private suspend fun loadPickerMedia(context: Context, tab: MediaPickerTab): List
                         MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.DATE_ADDED
                     )
                 }
-                resolver.query(collection, projection, null, null, "\${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { cursor ->
+                resolver.query(collection, projection, null, null, "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { cursor ->
                     val idIndex = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                     val nameIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                     val mimeIndex = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
