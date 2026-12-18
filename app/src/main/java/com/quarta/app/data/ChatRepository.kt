@@ -637,6 +637,7 @@ class ChatRepository(
             "encryptedKeys" to nextPackages,
             "keyIssuerUid" to profile.uid,
             "keyVersion" to nextVersion,
+            "admins" to chat.admins.filterNot { it == profile.uid },
             "updatedAt" to System.currentTimeMillis()
         )
         updates["members/${profile.uid}"] = null
