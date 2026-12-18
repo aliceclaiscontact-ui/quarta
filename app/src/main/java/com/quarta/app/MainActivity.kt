@@ -847,7 +847,8 @@ private fun ChatRoomScreen(
     title: String,
     repository: ChatRepository,
     onBack: () -> Unit
-) {    var roomChat by remember(roomChat.id) { mutableStateOf(roomChat) }
+) {
+    var roomChat by remember(chat.id) { mutableStateOf(chat) }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
