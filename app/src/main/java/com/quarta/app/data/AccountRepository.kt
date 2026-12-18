@@ -205,7 +205,8 @@ class AccountRepository(context: Context) {
         profileColor: String,
         emojiStatus: String,
         customStatus: String,
-        customStatusExpiresAt: Long?
+        customStatusExpiresAt: Long?,
+        personalChannelId: String
     ): QuartaProfile {
         require(firstName.isNotBlank()) { "Имя не может быть пустым" }
         require(bio.length <= 500) { "Биография слишком длинная" }
@@ -226,7 +227,8 @@ class AccountRepository(context: Context) {
             profileColor = profileColor,
             emojiStatus = emojiStatus,
             customStatus = normalizedStatus,
-            customStatusExpiresAt = activeExpiry
+            customStatusExpiresAt = activeExpiry,
+            personalChannelId = personalChannelId
         )
         database.getReference("users/${current.uid}").updateChildren(
             mapOf(
@@ -238,7 +240,8 @@ class AccountRepository(context: Context) {
                 "customStatus" to if (normalizedStatus.isBlank()) null else mapOf(
                     "text" to normalizedStatus,
                     "expiresAt" to activeExpiry
-                )
+                ),
+                "personalChannelId" to updated.personalChannelId
             )
         ).await()
         return updated
