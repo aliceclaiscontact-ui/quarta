@@ -651,6 +651,7 @@ private fun ChatRoomScreen(
     var decrypted by remember(chat.id) { mutableStateOf(emptyList<DecryptedMessage>()) }
     var draft by rememberSaveable(chat.id) { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    var showRoomInfo by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(chat.id, profile.uid) {
@@ -692,7 +693,7 @@ private fun ChatRoomScreen(
                     fontSize = 11.sp
                 )
             }
-            IconButton(onClick = {}) { Icon(Icons.Outlined.MoreVert, "Ещё", tint = QText) }
+            IconButton(onClick = { showRoomInfo = true }) { Icon(Icons.Outlined.MoreVert, "Информация о беседе", tint = QText) }
         }
 
         if (error != null) {
@@ -799,6 +800,77 @@ private fun ChatRoomScreen(
             }
         }
     }
+
+    if (showRoomInfo) {
+        RoomInfoDialog(
+            profile = profile,
+            chat = chat,
+            title = title,
+            onDismiss = { showRoomInfo = false }
+        )
+    }
+}
+
+@Composable
+private fun RoomInfoDialog(
+    profile: QuartaProfile,
+    chat: ChatItem,
+    title: String,
+    onDismiss: () -> Unit
+) {
+    val subtitle = when (chat.type) {
+        "favorites" -> "Личное пространство"
+        "direct" -> "Личная переписка"
+        "group" -> "Группа Quarta"
+        "channel" -> "Канал Quarta"
+        else -> "Беседа"
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = null,
+        text = {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Box(
+                    Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(22.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFF587D9A), Color(0xFF5B4B96), Color(0xFF2D2843)))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        when (chat.type) {
+                            "favorites" -> Icons.Outlined.Bookmark
+                            "group" -> Icons.Outlined.Groups
+                            "channel" -> Icons.Outlined.Campaign
+                            else -> Icons.Outlined.Person
+                        },
+                        null,
+                        tint = Color.White,
+                        modifier = Modifier.size(37.dp)
+                    )
+                }
+                Text(title, color = QText, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text(subtitle, color = QMuted, fontSize = 12.sp)
+                if (chat.description.isNotBlank()) {
+                    Text(chat.description, color = QText, fontSize = 13.sp)
+                }
+                if (chat.type == "group" || chat.type == "channel") {
+                    ProfileField("Участники", chat.participants.size.toString())
+                    ProfileField("Владелец", if (chat.ownerUid == profile.uid) "Вы" else chat.ownerUid.ifBlank { "Не указан" })
+                    ProfileField("Администраторы", chat.admins.size.toString())
+                    ProfileField("Шифрование", "Отдельный ключ для каждого участника")
+                } else if (chat.type == "direct") {
+                    ProfileField("Шифрование", "ECDH P-256 + AES-256-GCM")
+                } else {
+                    ProfileField("Видимость", "Только ваш аккаунт")
+                    ProfileField("Шифрование", "Личный ключ устройства")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } }
+    )
 }
 
 @Composable
