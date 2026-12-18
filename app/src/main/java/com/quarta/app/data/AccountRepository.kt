@@ -167,17 +167,21 @@ class AccountRepository(context: Context) {
             )
             database.getReference("users/$uid").setValue(profile.toFirebaseMap()).await()
 
+            // Persist local key material before the irreversible first-Owner claim.
+            keyVault.store(uid, identity.privateKeyJwk)
+            privateKeys[uid] = identity.privateKey
+
             if (username == "quarta") {
                 check(claimOwner(database, uid)) {
                     "Системный аккаунт @quarta уже закреплён за другим UID. Регистрация остановлена."
                 }
             }
 
-            keyVault.store(uid, identity.privateKeyJwk)
-            privateKeys[uid] = identity.privateKey
             rememberAccount(username)
             return profile.copy(isOwner = username == "quarta")
         } catch (error: Throwable) {
+            keyVault.remove(uid)
+            privateKeys.remove(uid)
             runCatching { database.getReference("users/$uid").removeValue().await() }
             if (nicknameClaimed) runCatching { releaseNickname(database, username, uid) }
             runCatching { auth.currentUser?.delete()?.await() }
