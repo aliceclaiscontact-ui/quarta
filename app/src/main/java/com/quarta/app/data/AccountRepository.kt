@@ -1,6 +1,7 @@
 package com.quarta.app.data
 
 import android.content.Context
+import android.os.Build
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
@@ -9,10 +10,12 @@ import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.MutableData
 import com.google.firebase.database.Transaction
+import com.google.firebase.database.ValueEventListener
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 import java.security.PrivateKey
+import java.util.UUID
 import kotlin.coroutines.resume
 
 data class QuartaProfile(
@@ -39,6 +42,15 @@ data class QuartaProfile(
         get() = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank { nickname }
 }
 
+data class QuartaSession(
+    val id: String,
+    val deviceName: String,
+    val platform: String,
+    val createdAt: Long,
+    val lastActiveAt: Long,
+    val revoked: Boolean
+)
+
 /**
  * Each username gets an independent named FirebaseApp, hence independent
  * persisted FirebaseAuth sessions. Decrypted E2EE identity keys are held only
@@ -52,6 +64,100 @@ class AccountRepository(context: Context) {
 
     fun savedAccounts(): List<String> =
         prefs.getStringSet("usernames", emptySet()).orEmpty().toList().sorted()
+
+    fun currentSessionId(): String {
+        val existing = prefs.getString("device_session_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = UUID.randomUUID().toString()
+        prefs.edit().putString("device_session_id", created).apply()
+        return created
+    }
+
+    private fun rotateSessionId(): String {
+        val created = UUID.randomUUID().toString()
+        prefs.edit().putString("device_session_id", created).apply()
+        return created
+    }
+
+    suspend fun registerCurrentSession(profile: QuartaProfile): String {
+        val app = firebaseApp(profile.nickname)
+        val auth = FirebaseAuth.getInstance(app)
+        check(auth.currentUser?.uid == profile.uid) { "Сессия аккаунта изменилась" }
+        val db = FirebaseDatabase.getInstance(app)
+        var sessionId = currentSessionId()
+        var reference = db.getReference("sessions/${profile.uid}/$sessionId")
+        var existing = reference.get().await()
+        if (existing.child("revoked").getValue(Boolean::class.java) == true) {
+            sessionId = rotateSessionId()
+            reference = db.getReference("sessions/${profile.uid}/$sessionId")
+            existing = reference.get().await()
+        }
+        val now = System.currentTimeMillis()
+        val createdAt = existing.child("createdAt").getValue(Long::class.java) ?: now
+        val deviceName = listOf(Build.MANUFACTURER, Build.MODEL)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" ")
+            .ifBlank { "Android device" }
+        reference.setValue(
+            mapOf(
+                "sessionId" to sessionId,
+                "deviceName" to deviceName,
+                "platform" to "Android",
+                "createdAt" to createdAt,
+                "lastActiveAt" to now,
+                "revoked" to false
+            )
+        ).await()
+        return sessionId
+    }
+
+    suspend fun loadSessions(profile: QuartaProfile): List<QuartaSession> {
+        val snapshot = FirebaseDatabase.getInstance(firebaseApp(profile.nickname))
+            .getReference("sessions/${profile.uid}").get().await()
+        return snapshot.children.mapNotNull { child ->
+            val id = child.key ?: return@mapNotNull null
+            QuartaSession(
+                id = id,
+                deviceName = child.child("deviceName").getValue(String::class.java) ?: "Неизвестное устройство",
+                platform = child.child("platform").getValue(String::class.java) ?: "Unknown",
+                createdAt = child.child("createdAt").getValue(Long::class.java) ?: 0L,
+                lastActiveAt = child.child("lastActiveAt").getValue(Long::class.java) ?: 0L,
+                revoked = child.child("revoked").getValue(Boolean::class.java) == true
+            )
+        }.sortedByDescending { it.lastActiveAt }
+    }
+
+    suspend fun revokeSession(profile: QuartaProfile, sessionId: String) {
+        require(sessionId != currentSessionId()) { "Нельзя завершить текущую сессию отсюда" }
+        val reference = FirebaseDatabase.getInstance(firebaseApp(profile.nickname))
+            .getReference("sessions/${profile.uid}/$sessionId")
+        check(reference.get().await().exists()) { "Сессия уже не найдена" }
+        reference.updateChildren(
+            mapOf(
+                "revoked" to true,
+                "revokedAt" to System.currentTimeMillis()
+            )
+        ).await()
+    }
+
+    fun observeCurrentSessionRevocation(
+        profile: QuartaProfile,
+        onRevoked: () -> Unit,
+        onError: (Throwable) -> Unit
+    ): RealtimeListener {
+        val reference = FirebaseDatabase.getInstance(firebaseApp(profile.nickname))
+            .getReference("sessions/${profile.uid}/${currentSessionId()}")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                if (snapshot.child("revoked").getValue(Boolean::class.java) == true) onRevoked()
+            }
+            override fun onCancelled(error: DatabaseError) = onError(error.toException())
+        }
+        reference.addValueEventListener(listener)
+        return RealtimeListener(reference, listener)
+    }
+
 
     private fun rememberAccount(username: String) {
         val names = prefs.getStringSet("usernames", emptySet()).orEmpty().toMutableSet()
@@ -127,6 +233,7 @@ class AccountRepository(context: Context) {
         keyVault.store(profile.uid, privateJwk)
         privateKeys[profile.uid] = privateKey
         rememberAccount(username)
+        registerCurrentSession(profile)
         return profile
     }
 
@@ -178,7 +285,9 @@ class AccountRepository(context: Context) {
             }
 
             rememberAccount(username)
-            return profile.copy(isOwner = username == "quarta")
+            val ownerProfile = profile.copy(isOwner = username == "quarta")
+            registerCurrentSession(ownerProfile)
+            return ownerProfile
         } catch (error: Throwable) {
             keyVault.remove(uid)
             privateKeys.remove(uid)
@@ -198,6 +307,7 @@ class AccountRepository(context: Context) {
         check(privateKeys.containsKey(profile.uid) || keyVault.load(profile.uid) != null) {
             "Сессия @${username} сохранена, но локальный ключ не найден. Войдите снова с паролем."
         }
+        registerCurrentSession(profile)
         return profile
     }
 
@@ -251,10 +361,18 @@ class AccountRepository(context: Context) {
         return updated
     }
 
-    suspend fun signOut(username: String) {
+    suspend fun signOut(username: String, removeSessionRecord: Boolean = true) {
         val app = firebaseApp(username)
-        val uid = FirebaseAuth.getInstance(app).currentUser?.uid
-        runCatching { FirebaseAuth.getInstance(app).signOut() }
+        val auth = FirebaseAuth.getInstance(app)
+        val uid = auth.currentUser?.uid
+        if (uid != null && removeSessionRecord) {
+            runCatching {
+                FirebaseDatabase.getInstance(app)
+                    .getReference("sessions/$uid/${currentSessionId()}")
+                    .removeValue().await()
+            }
+        }
+        runCatching { auth.signOut() }
         forgetAccount(username)
         if (uid != null) {
             privateKeys.remove(uid)
@@ -265,8 +383,12 @@ class AccountRepository(context: Context) {
     suspend fun signOutAll() {
         savedAccounts().forEach { name ->
             val app = firebaseApp(name)
-            val uid = FirebaseAuth.getInstance(app).currentUser?.uid
-            runCatching { FirebaseAuth.getInstance(app).signOut() }
+            val auth = FirebaseAuth.getInstance(app)
+            val uid = auth.currentUser?.uid
+            if (uid != null) runCatching {
+                FirebaseDatabase.getInstance(app).getReference("sessions/$uid/${currentSessionId()}").removeValue().await()
+            }
+            runCatching { auth.signOut() }
             if (uid != null) {
                 privateKeys.remove(uid)
                 keyVault.remove(uid)
