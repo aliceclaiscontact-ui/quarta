@@ -1,5 +1,6 @@
 package com.quarta.app
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -10,6 +11,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -161,7 +164,12 @@ private fun QuartaRoot() {
         AnimatedContent(
             targetState = tab,
             modifier = Modifier.fillMaxSize().padding(insets),
-            transitionSpec = { fadeIn(spring(stiffness = 420f)) togetherWith fadeOut(spring(stiffness = 520f)) },
+            transitionSpec = {
+                (fadeIn(spring(stiffness = 520f)) +
+                    slideInHorizontally(initialOffsetX = { it / 16 }, animationSpec = spring(dampingRatio = 0.88f, stiffness = 520f))) togetherWith
+                    (fadeOut(spring(stiffness = 620f)) +
+                        slideOutHorizontally(targetOffsetX = { -it / 22 }, animationSpec = spring(dampingRatio = 0.92f, stiffness = 620f)))
+            },
             label = "quarta-pages"
         ) { page ->
             when (page) {
@@ -338,12 +346,16 @@ private fun ProfileScreen(
     onSave: (String, String, String) -> Unit
 ) {
     var editorOpen by remember { mutableStateOf(false) }
+    val bannerColor = remember(profile.profileColor) {
+        runCatching { Color(AndroidColor.parseColor(profile.profileColor)) }
+            .getOrDefault(Color(0xFF527C99))
+    }
     Column(Modifier.fillMaxSize().background(QDark)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             Spacer(Modifier.height(16.dp))
             Box(
                 Modifier.fillMaxWidth().height(148.dp).clip(RoundedCornerShape(30.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF527C99), Color(0xFF554A96), Color(0xFF2D2843))))
+                    .background(Brush.linearGradient(listOf(bannerColor, bannerColor.copy(alpha = 0.82f), Color(0xFF2D2843))))
             )
             Row(
                 Modifier.fillMaxWidth().offset(y = (-42).dp).padding(horizontal = 18.dp),
@@ -351,7 +363,7 @@ private fun ProfileScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Box(
-                    Modifier.size(86.dp).clip(CircleShape).background(Color(0xFF6E709D))
+                    Modifier.size(86.dp).clip(CircleShape).background(bannerColor)
                         .padding(4.dp).clip(CircleShape).background(Color(0xFF29263A)),
                     contentAlignment = Alignment.Center
                 ) {
