@@ -56,6 +56,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import android.widget.VideoView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -157,7 +158,11 @@ private enum class MainTab(val title: String, val icon: ImageVector) {
     Contacts("Контакты", Icons.Outlined.PeopleAlt),
     Search("Поиск", Icons.Outlined.Search),
     Profile("Профиль", Icons.Outlined.PersonOutline),
-    Settings("Настройки", Icons.Outlined.Settings)
+    Settings("Настройки", Icons.Outlined.Settings);
+
+    companion object {
+        val navigationItems = listOf(Chats, Contacts, Settings)
+    }
 }
 
 private data class ProfileEditDraft(
@@ -276,7 +281,7 @@ private fun QuartaRoot() {
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface, tonalElevation = 0.dp) {
-                MainTab.entries.forEach { item ->
+                MainTab.navigationItems.forEach { item ->
                     val selected = tab == item
                     val iconScale by animateFloatAsState(
                         targetValue = if (selected) 1.12f else 1f,
@@ -289,7 +294,7 @@ private fun QuartaRoot() {
                         icon = {
                             Icon(item.icon, item.title, modifier = Modifier.size(23.dp).scale(iconScale))
                         },
-                        label = { Text(item.title, fontSize = 10.sp) },
+                        label = { Text(item.title, fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = MaterialTheme.colorScheme.primary,
                             selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -391,6 +396,7 @@ private fun QuartaRoot() {
                     accounts = savedAccounts,
                     accountRepository = repository,
                     onProfileUpdated = { profile = it },
+                    onOpenProfile = { tab = MainTab.Profile },
                     themeMode = themeMode,
                     paletteId = paletteId,
                     onThemeModeChange = ::changeThemeMode,
@@ -2261,7 +2267,7 @@ private fun ProfileEditorDialog(
     var personalChannelId by remember { mutableStateOf(profile.personalChannelId) }
     var profileFrame by remember { mutableStateOf(profile.profileFrame) }
     var channelMenuExpanded by remember { mutableStateOf(false) }
-    val hasPlus = profile.isOwner || profile.subscription != "free"
+    val hasSuper = profile.isOwner || profile.subscription != "free"
     val colorOptions = listOf(
         "#487898", "#5B43D6", "#0D9488", "#D97706", "#E11D48",
         "#2563EB", "#7C3AED", "#059669", "#DB2777", "#4F46E5"
@@ -2295,7 +2301,7 @@ private fun ProfileEditorDialog(
                     }
                 }
                 Text(
-                    "Фото до 12 МБ, видеоаватар до 30 МБ. Используется unsigned Cloudinary preset quartamedia; Cloud Name задаётся в Настройки → Данные.",
+                    "Фото до 100 МБ, видеоаватар до 500 МБ. Загрузка выполняется через unsigned preset Cloudinary.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 10.sp
                 )
@@ -2313,7 +2319,7 @@ private fun ProfileEditorDialog(
 
                 SectionTitle("Цвет шапки профиля")
                 Text(
-                    if (hasPlus) "Выбери один из фирменных цветов Quarta." else "Цвет шапки профиля доступен с Quarta+.",
+                    if (hasSuper) "Выбери один из фирменных цветов Quarta." else "Цвет шапки профиля доступен с Quarta Super.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp
                 )
@@ -2322,8 +2328,8 @@ private fun ProfileEditorDialog(
                         row.forEach { hex ->
                             val swatch = Color(AndroidColor.parseColor(hex))
                             Surface(
-                                onClick = { if (hasPlus) profileColor = hex },
-                                enabled = hasPlus,
+                                onClick = { if (hasSuper) profileColor = hex },
+                                enabled = hasSuper,
                                 color = swatch,
                                 shape = CircleShape,
                                 modifier = Modifier.size(if (profileColor.equals(hex, true)) 36.dp else 31.dp)
@@ -2340,7 +2346,7 @@ private fun ProfileEditorDialog(
                         "neon" to "Neon",
                         "gold" to "Gold"
                     ).forEach { (id, title) ->
-                        val allowed = id == "none" || id == "violet" || hasPlus
+                        val allowed = id == "none" || id == "violet" || hasSuper
                         FilterChip(
                             selected = profileFrame == id,
                             onClick = { if (allowed) profileFrame = id },
@@ -2353,7 +2359,7 @@ private fun ProfileEditorDialog(
 
                 SectionTitle("Эмодзи-статус")
                 Text(
-                    if (hasPlus) "Значок появится рядом с именем." else "Эмодзи-статус доступен с Quarta+.",
+                    if (hasSuper) "Значок появится рядом с именем." else "Эмодзи-статус доступен с Quarta Super.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp
                 )
@@ -2362,8 +2368,8 @@ private fun ProfileEditorDialog(
                         row.forEach { emoji ->
                             FilterChip(
                                 selected = emojiStatus == emoji,
-                                onClick = { if (hasPlus) emojiStatus = emoji },
-                                enabled = hasPlus,
+                                onClick = { if (hasSuper) emojiStatus = emoji },
+                                enabled = hasSuper,
                                 label = { Text(emoji.ifBlank { "Нет" }, fontSize = 12.sp) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -2446,8 +2452,8 @@ private fun ProfileEditorDialog(
                             firstName = first,
                             lastName = last,
                             bio = bio,
-                            profileColor = if (hasPlus) profileColor else profile.profileColor,
-                            emojiStatus = if (hasPlus) emojiStatus else profile.emojiStatus,
+                            profileColor = if (hasSuper) profileColor else profile.profileColor,
+                            emojiStatus = if (hasSuper) emojiStatus else profile.emojiStatus,
                             customStatus = customStatus.trim(),
                             customStatusExpiresAt = expiresAt,
                             personalChannelId = personalChannelId,
@@ -2467,6 +2473,7 @@ private fun SettingsScreen(
     accounts: List<String>,
     accountRepository: AccountRepository,
     onProfileUpdated: (QuartaProfile) -> Unit,
+    onOpenProfile: () -> Unit,
     themeMode: String,
     paletteId: String,
     onThemeModeChange: (String) -> Unit,
@@ -2486,7 +2493,6 @@ private fun SettingsScreen(
     var sessionToRevoke by remember { mutableStateOf<QuartaSession?>(null) }
     var identityDialogOpen by remember { mutableStateOf(false) }
     var passwordDialogOpen by remember { mutableStateOf(false) }
-    var cloudName by remember { mutableStateOf(accountRepository.mediaCloudName()) }
     val currentSessionId = accountRepository.currentSessionId(profile.uid)
 
     fun refreshSessions() {
@@ -2528,6 +2534,53 @@ private fun SettingsScreen(
         Text("Настройки", color = MaterialTheme.colorScheme.onSurface, fontSize = 28.sp, fontWeight = FontWeight.Bold)
         Text("Оформление, безопасность и устройство", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         Spacer(Modifier.height(16.dp))
+        Surface(
+            onClick = onOpenProfile,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(52.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (profile.avatarUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = profile.avatarUrl,
+                            contentDescription = "Аватар профиля",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            (profile.firstName.ifBlank { profile.nickname }).take(1).uppercase(),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Мой профиль", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        listOf(profile.firstName, profile.lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "@\${profile.nickname}" },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text("@\${profile.nickname}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                }
+                Icon(Icons.Outlined.ChevronRight, "Открыть профиль", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             listOf("Аккаунты", "Оформление", "Данные").forEach { section ->
                 FilterChip(
@@ -2689,17 +2742,17 @@ private fun SettingsScreen(
                     Triple("lime", "Neon Lime", false),
                     Triple("sakura", "Soft Sakura", false)
                 )
-                val hasPlus = profile.isOwner || profile.subscription != "free"
+                val hasSuper = profile.isOwner || profile.subscription != "free"
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     palettes.chunked(2).forEach { pair ->
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             pair.forEach { (id, label, free) ->
-                                val allowed = free || hasPlus
+                                val allowed = free || hasSuper
                                 FilterChip(
                                     selected = paletteId == id,
                                     onClick = {
                                         if (allowed) onPaletteChange(id)
-                                        else Toast.makeText(context, "Эта палитра доступна с Quarta+", Toast.LENGTH_SHORT).show()
+                                        else Toast.makeText(context, "Эта палитра доступна с Quarta Super", Toast.LENGTH_SHORT).show()
                                     },
                                     enabled = allowed,
                                     label = { Text(label, fontSize = 10.sp) },
@@ -2736,27 +2789,6 @@ private fun SettingsScreen(
                     Text("Очистить кеш")
                 }
                 Text("Удаляются только временные файлы cache/. Аккаунты, настройки и переписки не затрагиваются.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-                SectionTitle("Загрузка фотографий профиля")
-                OutlinedTextField(
-                    value = cloudName,
-                    onValueChange = { cloudName = it.trim() },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Cloudinary Cloud Name") },
-                    supportingText = { Text("Используется unsigned preset quartamedia. API Secret не нужен и не хранится.") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp)
-                )
-                Button(
-                    onClick = {
-                        scope.launch {
-                            runCatching { accountRepository.saveMediaCloudName(cloudName) }
-                                .onSuccess { Toast.makeText(context, "Настройки загрузки сохранены", Toast.LENGTH_SHORT).show() }
-                                .onFailure { Toast.makeText(context, it.message ?: "Некорректное имя", Toast.LENGTH_LONG).show() }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp)
-                ) { Text("Сохранить Cloud Name") }
                 SectionTitle("Безопасность")
                 SettingsRow(Icons.Outlined.Lock, "Пароль", "Firebase Authentication")
                 SettingsRow(Icons.Outlined.Devices, "Устройства", "Список в разделе «Аккаунты»")
