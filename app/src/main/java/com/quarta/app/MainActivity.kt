@@ -356,10 +356,12 @@ private fun ChatsScreen(
     }
 
     LaunchedEffect(chats, profile.uid) {
-        titles = chats.associate { chat ->
-            chat.id to runCatching { repository.resolveTitle(profile, chat) }
+        val updatedTitles = mutableMapOf<String, String>()
+        for (chat in chats) {
+            updatedTitles[chat.id] = runCatching { repository.resolveTitle(profile, chat) }
                 .getOrDefault(if (chat.type == "favorites") "Избранное" else "Беседа")
         }
+        titles = updatedTitles
     }
 
     AnimatedContent(
