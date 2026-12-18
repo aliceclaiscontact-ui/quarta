@@ -506,16 +506,6 @@ class AccountRepository(context: Context) {
         return updated
     }
 
-    suspend fun saveMediaCloudName(value: String) {
-        val cleaned = value.trim().lowercase()
-        require(cleaned.isBlank() || cleaned.matches(Regex("[a-z0-9_-]{2,40}"))) {
-            "Некорректное имя Cloudinary"
-        }
-        imageUploader.setCloudName(cleaned)
-    }
-
-    fun mediaCloudName(): String = imageUploader.getCloudName()
-
     suspend fun uploadProfileImage(profile: QuartaProfile, uri: Uri, target: String): QuartaProfile {
         require(target == "avatar" || target == "banner") { "Неизвестный тип изображения" }
         val url = imageUploader.upload(uri, "image")
@@ -617,7 +607,7 @@ class AccountRepository(context: Context) {
             },
             customStatusExpiresAt = snapshot.child("customStatus/expiresAt").getValue(Long::class.java),
             personalChannelId = snapshot.child("personalChannelId").getValue(String::class.java).orEmpty(),
-            subscription = snapshot.child("subscription").getValue(String::class.java) ?: "free",
+            subscription = (snapshot.child("subscription").getValue(String::class.java) ?: "free").let { if (it == "plus") "super" else it },
             usernames = (listOf(snapshot.child("nickname").getValue(String::class.java).orEmpty()) +
                 snapshot.child("usernames").children.mapNotNull { it.key }).filter { it.isNotBlank() }.distinct(),
             avatarUrl = snapshot.child("avatarUrl").getValue(String::class.java).orEmpty(),
