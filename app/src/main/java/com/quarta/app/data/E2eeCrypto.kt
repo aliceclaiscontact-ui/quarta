@@ -163,6 +163,30 @@ object E2eeCrypto {
         return SecretKeySpec(digest, "AES")
     }
 
+    fun generateChatKeyBase64(): String {
+        val raw = ByteArray(32).also(random::nextBytes)
+        return base64(raw)
+    }
+
+    fun wrapChatKeyForMember(
+        rawChatKeyBase64: String,
+        issuerPrivateKey: PrivateKey,
+        memberPublicKeyJwk: String
+    ): EncryptedMessage {
+        val pairwiseKey = deriveSharedKey(issuerPrivateKey, memberPublicKeyJwk, "group-key-wrap")
+        return encryptMessage(pairwiseKey, rawChatKeyBase64)
+    }
+
+    fun unwrapChatKeyForMember(
+        wrapped: EncryptedMessage,
+        memberPrivateKey: PrivateKey,
+        issuerPublicKeyJwk: String
+    ): SecretKey {
+        val pairwiseKey = deriveSharedKey(memberPrivateKey, issuerPublicKeyJwk, "group-key-wrap")
+        val rawKeyBase64 = decryptMessage(pairwiseKey, wrapped.ciphertext, wrapped.iv)
+        return SecretKeySpec(decodeBase64(rawKeyBase64), "AES")
+    }
+
     fun encryptMessage(key: SecretKey, plaintext: String): EncryptedMessage {
         val iv = ByteArray(GCM_IV_BYTES).also(random::nextBytes)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
