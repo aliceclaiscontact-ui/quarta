@@ -5,7 +5,11 @@ import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
+import com.google.firebase.database.MutableData
+import com.google.firebase.database.Transaction
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
+import kotlin.coroutines.resume
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -21,6 +25,8 @@ data class ChatItem(
     val admins: List<String>,
     val updatedAt: Long,
     val isVerified: Boolean = false,
+    val nickname: String = "",
+    val nicknameLower: String = "",
     val keyIssuerUid: String = "",
     val encryptedKeys: Map<String, EncryptedKeyPackage> = emptyMap()
 ) {
@@ -33,8 +39,9 @@ data class EncryptedKeyPackage(val ciphertext: String, val iv: String)
 data class ChatMessage(
     val id: String,
     val senderUid: String,
-    val ciphertext: String,
-    val iv: String,
+    val ciphertext: String = "",
+    val iv: String = "",
+    val publicText: String = "",
     val createdAt: Long,
     val editedAt: Long? = null,
     val readBy: List<String> = emptyList(),
@@ -66,7 +73,7 @@ class RealtimeListener internal constructor(
 
 /**
  * Realtime Database adapter for the schema already used by quarta (5).html.
- * Message bodies are AES-GCM ciphertext only; this class never writes plaintext.
+ * Direct/group/favorites messages are end-to-end encrypted. Public channel posts are public by design.
  */
 class ChatRepository(
     private val database: FirebaseDatabase,
@@ -263,6 +270,75 @@ class ChatRepository(
         }.sortedBy { it.nickname.lowercase() }.take(30)
     }
 
+    suspend fun searchChannels(query: String): List<ChatItem> {
+        val term = query.trim().removePrefix("@").lowercase()
+        if (term.isBlank()) return emptyList()
+        val snapshot = database.getReference("chats").get().await()
+        return snapshot.children.mapNotNull(::parseChat)
+            .filter { chat ->
+                chat.type == "channel" &&
+                    (chat.nicknameLower.contains(term) ||
+                        chat.nickname.contains(term, ignoreCase = true) ||
+                        chat.title.contains(term, ignoreCase = true))
+            }
+            .sortedWith(compareByDescending<ChatItem> { it.isVerified }.thenBy { it.title.lowercase() })
+            .take(30)
+    }
+
+    suspend fun subscribeToChannel(profile: QuartaProfile, chat: ChatItem): ChatItem {
+        require(chat.type == "channel") { "Это не канал" }
+        check(chat.ownerUid != profile.uid) { "Вы владелец этого канала" }
+        if (profile.subscription == "free" && !profile.isOwner) {
+            check(countJoinedRooms(profile.uid) < 100) { "Достигнут лимит в 100 групп и каналов" }
+        }
+        updateParticipantsTransaction(chat.id, profile.uid, add = true)
+        return parseChat(database.getReference("chats/${chat.id}").get().await())
+            ?: error("Не удалось подписаться на канал")
+    }
+
+    suspend fun unsubscribeFromChannel(profile: QuartaProfile, chat: ChatItem): ChatItem {
+        require(chat.type == "channel") { "Это не канал" }
+        check(chat.ownerUid != profile.uid) { "Владелец не может отписаться от своего канала" }
+        updateParticipantsTransaction(chat.id, profile.uid, add = false)
+        return parseChat(database.getReference("chats/${chat.id}").get().await())
+            ?: error("Не удалось отписаться от канала")
+    }
+
+    private suspend fun countJoinedRooms(uid: String): Int {
+        val snapshot = database.getReference("chats").get().await()
+        return snapshot.children.count { child ->
+            val type = child.child("type").getValue(String::class.java)
+            (type == "group" || type == "channel") &&
+                child.child("participants").children.any { it.getValue(String::class.java) == uid }
+        }
+    }
+
+    private suspend fun updateParticipantsTransaction(chatId: String, uid: String, add: Boolean) =
+        suspendCancellableCoroutine<Unit> { continuation ->
+            database.getReference("chats/$chatId/participants").runTransaction(
+                object : Transaction.Handler {
+                    override fun doTransaction(currentData: MutableData): Transaction.Result {
+                        val participants = currentData.children
+                            .mapNotNull { it.getValue(String::class.java) }
+                            .toMutableList()
+                        if (add && uid !in participants) participants.add(uid)
+                        if (!add) participants.removeAll { it == uid }
+                        currentData.value = participants
+                        return Transaction.success(currentData)
+                    }
+                    override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
+                        if (!continuation.isActive) return
+                        when {
+                            error != null -> continuation.resumeWith(Result.failure(error.toException()))
+                            !committed -> continuation.resumeWith(Result.failure(IllegalStateException("Не удалось обновить подписку")))
+                            else -> continuation.resume(Unit)
+                        }
+                    }
+                },
+                false
+            )
+        }
+
     suspend fun openDirectChat(profile: QuartaProfile, targetUid: String): ChatItem {
         require(targetUid != profile.uid) { "Нельзя создать личный чат с самим собой" }
         val otherSnapshot = database.getReference("users/$targetUid").get().await()
@@ -329,34 +405,100 @@ class ChatRepository(
     suspend fun createChannel(
         profile: QuartaProfile,
         title: String,
+        channelUsername: String,
         description: String = ""
     ): ChatItem {
         val cleanTitle = title.trim()
         require(cleanTitle.isNotEmpty()) { "Укажите название канала" }
         require(cleanTitle.length <= 60) { "Название слишком длинное" }
+        val nickname = channelUsername.trim().removePrefix("@")
+        require(nickname.matches(Regex("[A-Za-z0-9_]{3,15}"))) {
+            "Юзернейм канала: 3–15 символов, латинские буквы, цифры или _"
+        }
+        val nicknameLower = nickname.lowercase()
+        check(!database.getReference("nicknames/$nicknameLower").get().await().exists()) {
+            "Этот @username уже занят пользователем"
+        }
+
+        val allChats = database.getReference("chats").get().await()
+        val ownedChannels = allChats.children.count { child ->
+            child.child("type").getValue(String::class.java) == "channel" &&
+                child.child("ownerUid").getValue(String::class.java) == profile.uid
+        }
+        val maxOwned = when {
+            profile.isOwner || profile.subscription == "super" -> 100
+            profile.subscription == "plus" -> 20
+            else -> 10
+        }
+        check(ownedChannels < maxOwned) { "Достигнут лимит каналов для вашего тарифа: $maxOwned" }
 
         val chatId = "channel_${UUID.randomUUID().toString().replace("-", "").take(20)}"
-        val key = E2eeCrypto.generateChatKeyBase64()
-        val wrappedKeys = wrapKeyForParticipants(profile, listOf(profile.uid), key)
-        val now = System.currentTimeMillis()
-        database.getReference("chats/$chatId").setValue(
-            mapOf(
-                "id" to chatId,
-                "type" to "channel",
-                "title" to cleanTitle,
-                "description" to description.trim(),
-                "participants" to listOf(profile.uid),
-                "ownerUid" to profile.uid,
-                "admins" to listOf(profile.uid),
-                "keyIssuerUid" to profile.uid,
-                "encryptedKeys" to wrappedKeys,
-                "createdAt" to now,
-                "updatedAt" to now
-            )
-        ).await()
+        check(claimChannelNickname(nicknameLower, nickname, chatId)) { "Этот @username уже занят каналом" }
+        try {
+            val key = E2eeCrypto.generateChatKeyBase64()
+            val wrappedKeys = wrapKeyForParticipants(profile, listOf(profile.uid), key)
+            val now = System.currentTimeMillis()
+            database.getReference("chats/$chatId").setValue(
+                mapOf(
+                    "id" to chatId,
+                    "type" to "channel",
+                    "title" to cleanTitle,
+                    "description" to description.trim(),
+                    "nickname" to nickname,
+                    "nicknameLower" to nicknameLower,
+                    "participants" to listOf(profile.uid),
+                    "ownerUid" to profile.uid,
+                    "admins" to listOf(profile.uid),
+                    "keyIssuerUid" to profile.uid,
+                    "encryptedKeys" to wrappedKeys,
+                    "createdAt" to now,
+                    "updatedAt" to now
+                )
+            ).await()
+        } catch (error: Throwable) {
+            runCatching { releaseChannelNickname(nicknameLower, chatId) }
+            throw error
+        }
         return parseChat(database.getReference("chats/$chatId").get().await())
             ?: error("Не удалось создать канал")
     }
+
+    private suspend fun claimChannelNickname(nicknameLower: String, nickname: String, chatId: String): Boolean =
+        suspendCancellableCoroutine { continuation ->
+            database.getReference("channelNicknames/$nicknameLower").runTransaction(
+                object : Transaction.Handler {
+                    override fun doTransaction(data: MutableData): Transaction.Result {
+                        if (data.value != null) return Transaction.abort()
+                        data.value = mapOf("chatId" to chatId, "nickname" to nickname)
+                        return Transaction.success(data)
+                    }
+                    override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
+                        if (!continuation.isActive) return
+                        if (error != null) continuation.resumeWith(Result.failure(error.toException()))
+                        else continuation.resume(committed && snapshot?.child("chatId")?.getValue(String::class.java) == chatId)
+                    }
+                },
+                false
+            )
+        }
+
+    private suspend fun releaseChannelNickname(nicknameLower: String, chatId: String) =
+        suspendCancellableCoroutine<Unit> { continuation ->
+            database.getReference("channelNicknames/$nicknameLower").runTransaction(
+                object : Transaction.Handler {
+                    override fun doTransaction(data: MutableData): Transaction.Result {
+                        if (data.child("chatId").getValue(String::class.java) == chatId) data.value = null
+                        return Transaction.success(data)
+                    }
+                    override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
+                        if (!continuation.isActive) return
+                        if (error != null) continuation.resumeWith(Result.failure(error.toException()))
+                        else continuation.resume(Unit)
+                    }
+                },
+                false
+            )
+        }
 
     private suspend fun wrapKeyForParticipants(
         issuer: QuartaProfile,
@@ -421,50 +563,49 @@ class ChatRepository(
         check(chat.participants.contains(profile.uid) || chat.ownerUid == profile.uid) {
             "Вы не состоите в этой беседе"
         }
-        if (chat.type == "channel") {
+        val isChannel = chat.type == "channel"
+        if (isChannel) {
             check(chat.ownerUid == profile.uid || chat.admins.contains(profile.uid)) {
                 "Публиковать в канале могут только администраторы"
             }
         }
 
-        val key = chatKey(profile, chat)
-        val encrypted = E2eeCrypto.encryptMessage(key, text)
         val now = System.currentTimeMillis()
         val messageId = "msg_${now}_${UUID.randomUUID().toString().take(6)}"
+        val encrypted = if (isChannel) null else E2eeCrypto.encryptMessage(chatKey(profile, chat), text)
         val message = ChatMessage(
             id = messageId,
             senderUid = profile.uid,
-            ciphertext = encrypted.ciphertext,
-            iv = encrypted.iv,
+            ciphertext = encrypted?.ciphertext.orEmpty(),
+            iv = encrypted?.iv.orEmpty(),
+            publicText = if (isChannel) text else "",
             createdAt = now,
             readBy = listOf(profile.uid),
             replyTo = replyTo
         )
-
-        database.getReference("messages/${chat.id}/$messageId").setValue(
-            mapOf(
-                "id" to message.id,
-                "chatId" to chat.id,
-                "senderUid" to message.senderUid,
-                "authorAsChannel" to (chat.type == "channel"),
-                "ciphertext" to message.ciphertext,
-                "iv" to message.iv,
-                "createdAt" to message.createdAt,
-                "editedAt" to null,
-                "readBy" to message.readBy,
-                "replyTo" to message.replyTo
-            )
-        ).await()
-
+        val values = mutableMapOf<String, Any?>(
+            "id" to message.id,
+            "chatId" to chat.id,
+            "senderUid" to message.senderUid,
+            "authorAsChannel" to isChannel,
+            "createdAt" to message.createdAt,
+            "editedAt" to null,
+            "readBy" to message.readBy,
+            "replyTo" to message.replyTo
+        )
+        if (isChannel) values["publicText"] = text
+        else {
+            values["ciphertext"] = message.ciphertext
+            values["iv"] = message.iv
+        }
+        database.getReference("messages/${chat.id}/$messageId").setValue(values).await()
         database.getReference("chats/${chat.id}").updateChildren(
-            mapOf(
-                "updatedAt" to now,
-                "deletedFor" to emptyMap<String, Any>()
-            )
+            mapOf("updatedAt" to now, "deletedFor" to emptyMap<String, Any>())
         ).await()
         runCatching { setTyping(profile, chat, false) }
         return message
     }
+
 
     suspend fun editMessage(
         profile: QuartaProfile,
@@ -472,19 +613,24 @@ class ChatRepository(
         message: ChatMessage,
         newPlaintext: String
     ) {
-        check(message.senderUid == profile.uid) { "Можно редактировать только свои сообщения" }
+        if (chat.type == "channel") {
+            check(chat.ownerUid == profile.uid || chat.admins.contains(profile.uid)) {
+                "Редактировать публикации могут только администраторы"
+            }
+        } else {
+            check(message.senderUid == profile.uid) { "Можно редактировать только свои сообщения" }
+        }
         val text = newPlaintext.trim()
         require(text.isNotEmpty()) { "Сообщение не может быть пустым" }
         require(text.length <= 16_000) { "Сообщение слишком длинное" }
-        val encrypted = E2eeCrypto.encryptMessage(chatKey(profile, chat), text)
         val now = System.currentTimeMillis()
-        database.getReference("messages/${chat.id}/${message.id}").updateChildren(
-            mapOf(
-                "ciphertext" to encrypted.ciphertext,
-                "iv" to encrypted.iv,
-                "editedAt" to now
-            )
-        ).await()
+        val updates: Map<String, Any?> = if (chat.type == "channel") {
+            mapOf("publicText" to text, "ciphertext" to null, "iv" to null, "editedAt" to now)
+        } else {
+            val encrypted = E2eeCrypto.encryptMessage(chatKey(profile, chat), text)
+            mapOf("ciphertext" to encrypted.ciphertext, "iv" to encrypted.iv, "editedAt" to now)
+        }
+        database.getReference("messages/${chat.id}/${message.id}").updateChildren(updates).await()
         database.getReference("chats/${chat.id}/updatedAt").setValue(now).await()
     }
 
@@ -493,7 +639,13 @@ class ChatRepository(
         chat: ChatItem,
         message: ChatMessage
     ) {
-        check(message.senderUid == profile.uid) { "Можно удалить только свои сообщения" }
+        if (chat.type == "channel") {
+            check(chat.ownerUid == profile.uid || chat.admins.contains(profile.uid)) {
+                "Удалять публикации могут только администраторы"
+            }
+        } else {
+            check(message.senderUid == profile.uid) { "Можно удалить только свои сообщения" }
+        }
         database.getReference("messages/${chat.id}/${message.id}").removeValue().await()
         database.getReference("chats/${chat.id}/updatedAt").setValue(System.currentTimeMillis()).await()
     }
@@ -520,6 +672,14 @@ class ChatRepository(
         messages: List<ChatMessage>
     ): List<DecryptedMessage> {
         if (messages.isEmpty()) return emptyList()
+        if (chat.type == "channel") {
+            return messages.map { message ->
+                DecryptedMessage(
+                    message,
+                    message.publicText.ifBlank { "Эта публикация создана в старом формате и здесь не поддерживается." }
+                )
+            }
+        }
         val key = chatKey(profile, chat)
         return messages.map { message ->
             val text = runCatching {
@@ -594,6 +754,8 @@ class ChatRepository(
             admins = snapshot.child("admins").children.mapNotNull { it.getValue(String::class.java) },
             updatedAt = snapshot.child("updatedAt").getValue(Long::class.java) ?: 0L,
             isVerified = snapshot.child("verified").getValue(Boolean::class.java) == true,
+            nickname = snapshot.child("nickname").getValue(String::class.java).orEmpty(),
+            nicknameLower = snapshot.child("nicknameLower").getValue(String::class.java).orEmpty(),
             keyIssuerUid = snapshot.child("keyIssuerUid").getValue(String::class.java).orEmpty(),
             encryptedKeys = snapshot.child("encryptedKeys").children.associate { member ->
                 member.key.orEmpty() to EncryptedKeyPackage(
@@ -607,13 +769,16 @@ class ChatRepository(
     private fun parseMessage(snapshot: DataSnapshot): ChatMessage? {
         val id = snapshot.key ?: return null
         val senderUid = snapshot.child("senderUid").getValue(String::class.java) ?: return null
-        val ciphertext = snapshot.child("ciphertext").getValue(String::class.java) ?: return null
-        val iv = snapshot.child("iv").getValue(String::class.java) ?: return null
+        val ciphertext = snapshot.child("ciphertext").getValue(String::class.java).orEmpty()
+        val iv = snapshot.child("iv").getValue(String::class.java).orEmpty()
+        val publicText = snapshot.child("publicText").getValue(String::class.java).orEmpty()
+        if (ciphertext.isBlank() && publicText.isBlank()) return null
         return ChatMessage(
             id = id,
             senderUid = senderUid,
             ciphertext = ciphertext,
             iv = iv,
+            publicText = publicText,
             createdAt = snapshot.child("createdAt").getValue(Long::class.java) ?: 0L,
             editedAt = snapshot.child("editedAt").getValue(Long::class.java),
             readBy = snapshot.child("readBy").children.mapNotNull { it.getValue(String::class.java) },
