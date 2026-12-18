@@ -114,6 +114,15 @@ object E2eeCrypto {
         return privateKeyFromJwk(privateJson)
     }
 
+    fun privateKeyToJwkJson(profile: QuartaProfile, privateKey: PrivateKey): String {
+        val ecPrivate = privateKey as? ECPrivateKey
+            ?: error("Неподдерживаемый закрытый ключ")
+        val jwk = JSONObject(profile.publicKeyJwkJson)
+        jwk.put("d", base64Url(unsignedFixed(ecPrivate.s, P256_BYTES)))
+        jwk.put("key_ops", org.json.JSONArray().put("deriveKey").put("deriveBits"))
+        return jwk.toString()
+    }
+
     fun privateKeyFromJwk(jwkJson: String): PrivateKey {
         val jwk = JSONObject(jwkJson)
         require(jwk.optString("kty") == "EC" && jwk.optString("crv") == "P-256") {
