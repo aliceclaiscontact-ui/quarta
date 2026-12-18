@@ -594,34 +594,18 @@ class AccountRepository(context: Context) {
             check(proof.child("ownerUid").getValue(String::class.java) == profile.uid &&
                 proof.child("number").getValue(String::class.java) == normalized
             ) { "Не удалось проверить связь SMS-подтверждения с аккаунтом" }
-            if (normalized in profile.phoneNumbers) return profile
-
-            val indexRef = mainDb.getReference("phoneIndex/$hash")
-            val claimed = suspendCancellableCoroutine { continuation ->
-                indexRef.runTransaction(object : Transaction.Handler {
-                    override fun doTransaction(data: MutableData): Transaction.Result {
-                        val existingUid = data.child("uid").getValue(String::class.java)
-                        if (existingUid == null || existingUid == profile.uid) {
-                            data.value = mapOf(
-                                "uid" to profile.uid,
-                                "phoneAuthUid" to phoneUser.uid,
-                                "nonce" to challengeNonce,
-                                "verifiedAt" to System.currentTimeMillis()
-                            )
-                            return Transaction.success(data)
-                        }
-                        return Transaction.abort()
-                    }
-                    override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
-                        if (!continuation.isActive) return
-                        if (error != null) continuation.resumeWith(Result.failure(error.toException()))
-                        else continuation.resume(committed && snapshot?.child("uid")?.getValue(String::class.java) == profile.uid)
-                    }
-                }, false)
-            }
-            check(claimed) { "Этот номер уже привязан к другому аккаунту Quarta" }
 
             val verifiedAt = System.currentTimeMillis()
+            mainDb.getReference("phoneIndex/$hash").setValue(
+                mapOf(
+                    "uid" to profile.uid,
+                    "phoneAuthUid" to phoneUser.uid,
+                    "nonce" to challengeNonce,
+                    "verifiedAt" to verifiedAt
+                )
+            ).await()
+
+
             mainDb.getReference("users/${profile.uid}/phoneNumbers/$hash").setValue(
                 mapOf("number" to normalized, "verifiedAt" to verifiedAt)
             ).await()
@@ -640,23 +624,8 @@ class AccountRepository(context: Context) {
         val normalized = normalizePhoneNumber(phoneNumber)
         val hash = phoneHash(normalized)
         val db = databaseFor(profile)
-        val indexRef = db.getReference("phoneIndex/$hash")
-        val removed = suspendCancellableCoroutine { continuation ->
-            indexRef.runTransaction(object : Transaction.Handler {
-                override fun doTransaction(data: MutableData): Transaction.Result {
-                    return if (data.child("uid").getValue(String::class.java) == profile.uid) {
-                        data.value = null
-                        Transaction.success(data)
-                    } else Transaction.abort()
-                }
-                override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
-                    if (!continuation.isActive) return
-                    if (error != null) continuation.resumeWith(Result.failure(error.toException()))
-                    else continuation.resume(committed)
-                }
-            }, false)
-        }
-        check(removed) { "Номер не найден в этом аккаунте" }
+        require(normalized in profile.phoneNumbers) { "Номер не найден в этом аккаунте" }
+        db.getReference("phoneIndex/$hash").removeValue().await()
         db.getReference("users/${profile.uid}/phoneNumbers/$hash").removeValue().await()
         val updatedPhones = profile.phoneNumbers.filterNot { it == normalized }
         return profile.copy(phoneNumbers = updatedPhones, phoneNumber = updatedPhones.firstOrNull().orEmpty())

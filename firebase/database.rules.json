@@ -52,7 +52,7 @@
     },
     "phoneIndex": {
       "$phoneDigits": {
-        ".read": "auth !== null && (!data.exists() || data.child('uid').val() === auth.uid)",
+        ".read": "auth !== null && data.child('uid').val() === auth.uid",
         ".write": "auth !== null && ((!data.exists() && newData.child('uid').val() === auth.uid && root.child('phoneProofs').child(newData.child('phoneAuthUid').val()).child(newData.child('nonce').val()).child('ownerUid').val() === auth.uid && root.child('phoneProofs').child(newData.child('phoneAuthUid').val()).child(newData.child('nonce').val()).child('number').val() === ('+' + $phoneDigits) && root.child('phoneProofs').child(newData.child('phoneAuthUid').val()).child(newData.child('nonce').val()).child('verifiedAt').val() > now - 600000) || (data.child('uid').val() === auth.uid && !newData.exists()))",
         ".validate": "!newData.exists() || (newData.child('uid').isString() && newData.child('phoneAuthUid').isString() && newData.child('nonce').isString() && newData.child('verifiedAt').isNumber())"
       }
