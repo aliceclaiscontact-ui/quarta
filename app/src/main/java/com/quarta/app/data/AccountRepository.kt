@@ -268,6 +268,7 @@ class AccountRepository(context: Context) {
         val privateJwk = E2eeCrypto.privateKeyToJwkJson(profile, privateKey)
         keyVault.store(profile.uid, privateJwk)
         privateKeys[profile.uid] = privateKey
+        syncPublicProfile(profile)
         rememberAccount(username)
         registerCurrentSession(profile)
         return profile
@@ -309,6 +310,7 @@ class AccountRepository(context: Context) {
                 pbkdf2Iv = identity.encryptedPrivateKey.pbkdf2Iv
             )
             database.getReference("users/$uid").setValue(profile.toFirebaseMap()).await()
+            syncPublicProfile(profile)
 
             // Persist local key material and session before the irreversible Owner claim.
             keyVault.store(uid, identity.privateKeyJwk)
@@ -394,6 +396,7 @@ class AccountRepository(context: Context) {
                 "personalChannelId" to updated.personalChannelId
             )
         ).await()
+        syncPublicProfile(updated)
         return updated
     }
 
@@ -530,6 +533,33 @@ class AccountRepository(context: Context) {
                 }
             }, false)
         }
+
+    private suspend fun syncPublicProfile(profile: QuartaProfile) {
+        FirebaseDatabase.getInstance(firebaseApp(profile.nickname))
+            .getReference("publicProfiles/${profile.uid}")
+            .updateChildren(profile.toPublicProfileMap())
+            .await()
+    }
+
+    private fun QuartaProfile.toPublicProfileMap(): Map<String, Any?> = mapOf(
+        "uid" to uid,
+        "nickname" to nickname,
+        "nicknameLower" to nickname.lowercase(),
+        "firstName" to firstName,
+        "lastName" to lastName,
+        "bio" to bio,
+        "profileColor" to profileColor,
+        "emojiStatus" to emojiStatus,
+        "customStatus" to if (customStatus.isBlank()) null else mapOf(
+            "text" to customStatus,
+            "expiresAt" to customStatusExpiresAt
+        ),
+        "subscription" to subscription,
+        "personalChannelId" to personalChannelId,
+        "publicKeyJwk" to publicKeyJwkJson.toFirebaseObject(),
+        "isOwner" to isOwner,
+        "updatedAt" to System.currentTimeMillis()
+    )
 
     private fun QuartaProfile.toFirebaseMap(): Map<String, Any?> = mapOf(
         "uid" to uid,
