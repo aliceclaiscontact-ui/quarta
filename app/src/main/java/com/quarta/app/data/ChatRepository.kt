@@ -30,7 +30,8 @@ data class ChatItem(
     val keyIssuerUid: String = "",
     val encryptedKeys: Map<String, EncryptedKeyPackage> = emptyMap(),
     val keyVersion: Int = 1,
-    val keyVersions: Map<Int, GroupKeyVersion> = emptyMap()
+    val keyVersions: Map<Int, GroupKeyVersion> = emptyMap(),
+    val memberUids: Set<String> = emptySet()
 ) {
     fun peerUid(myUid: String): String? =
         if (type == "direct") participants.firstOrNull { it != myUid } else null
@@ -74,9 +75,13 @@ data class UserSearchResult(
 
 class RealtimeListener internal constructor(
     private val reference: DatabaseReference,
-    private val listener: ValueEventListener
+    private val listener: ValueEventListener,
+    private val onRemove: () -> Unit = {}
 ) {
-    fun remove() = reference.removeEventListener(listener)
+    fun remove() {
+        reference.removeEventListener(listener)
+        onRemove()
+    }
 }
 
 /**
@@ -88,6 +93,45 @@ class ChatRepository(
     private val accounts: AccountRepository
 ) {
     private val chatKeys = mutableMapOf<String, SecretKey>()
+
+    private fun memberMap(uids: Collection<String>): Map<String, Boolean> =
+        uids.distinct().associateWith { true }
+
+    private suspend fun syncChatMemberIndexes(
+        chatId: String,
+        previous: Collection<String>,
+        current: Collection<String>
+    ) {
+        val oldMembers = previous.toSet()
+        val newMembers = current.toSet()
+        val updates = mutableMapOf<String, Any?>()
+        (oldMembers - newMembers).forEach { uid ->
+            updates["chatMembers/$uid/$chatId"] = null
+        }
+        (newMembers - oldMembers).forEach { uid ->
+            updates["chatMembers/$uid/$chatId"] = true
+        }
+        if (updates.isNotEmpty()) database.reference.updateChildren(updates).await()
+    }
+
+    private suspend fun publishChannelIndex(chat: ChatItem) {
+        require(chat.type == "channel")
+        database.getReference("publicChannels/${chat.id}").setValue(
+            mapOf(
+                "id" to chat.id,
+                "type" to "channel",
+                "title" to chat.title,
+                "description" to chat.description,
+                "nickname" to chat.nickname,
+                "nicknameLower" to chat.nicknameLower,
+                "ownerUid" to chat.ownerUid,
+                "verified" to chat.isVerified,
+                "participantCount" to chat.participants.size,
+                "createdAt" to System.currentTimeMillis(),
+                "updatedAt" to chat.updatedAt
+            )
+        ).await()
+    }
 
     suspend fun ensureFavorites(profile: QuartaProfile) {
         val reference = database.getReference("chats/favorites_${profile.uid}")
@@ -130,24 +174,32 @@ class ChatRepository(
         onChanged: (List<ChatItem>) -> Unit,
         onError: (Throwable) -> Unit
     ): RealtimeListener {
-        val reference = database.getReference("chats")
+        val reference = database.getReference("chatMembers/$uid")
+        val ioScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+        )
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                val chats = snapshot.children.mapNotNull { child ->
-                    val chat = parseChat(child) ?: return@mapNotNull null
-                    val isMember = chat.participants.contains(uid) || chat.ownerUid == uid
-                    val deletedForMe = child.child("deletedFor").child(uid).getValue(Boolean::class.java) == true
-                    if (isMember && !deletedForMe) chat else null
-                }.sortedWith(
-                    compareByDescending<ChatItem> { it.type == "favorites" }
-                        .thenByDescending { it.updatedAt }
-                )
-                onChanged(chats)
+                ioScope.launch {
+                    val chats = snapshot.children.mapNotNull { indexEntry ->
+                        if (indexEntry.getValue(Boolean::class.java) != true) return@mapNotNull null
+                        val chatSnapshot = runCatching {
+                            database.getReference("chats/${indexEntry.key}").get().await()
+                        }.getOrNull() ?: return@mapNotNull null
+                        val chat = parseChat(chatSnapshot) ?: return@mapNotNull null
+                        val deletedForMe = chatSnapshot.child("deletedFor").child(uid).getValue(Boolean::class.java) == true
+                        if (!deletedForMe) chat else null
+                    }.sortedWith(
+                        compareByDescending<ChatItem> { it.type == "favorites" }
+                            .thenByDescending { it.updatedAt }
+                    )
+                    onChanged(chats)
+                }
             }
             override fun onCancelled(error: DatabaseError) = onError(error.toException())
         }
         reference.addValueEventListener(listener)
-        return RealtimeListener(reference, listener)
+        return RealtimeListener(reference, listener) { ioScope.cancel() }
     }
 
     fun observeMessages(
