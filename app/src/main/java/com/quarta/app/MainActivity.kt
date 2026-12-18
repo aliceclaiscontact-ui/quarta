@@ -1086,6 +1086,13 @@ private fun SearchScreen(
     var results by remember { mutableStateOf(emptyList<UserSearchResult>()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var contactUids by remember { mutableStateOf(emptySet<String>()) }
+
+    LaunchedEffect(profile.uid) {
+        runCatching { repository.loadContacts(profile) }
+            .onSuccess { contactUids = it.map { contact -> contact.uid }.toSet() }
+            .onFailure { error = it.message ?: "Не удалось загрузить контакты" }
+    }
 
     LaunchedEffect(query) {
         val term = query.trim()
