@@ -533,8 +533,6 @@ class ChatRepository(
         val chatId = "channel_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         var handleClaimed = false
         try {
-            val key = E2eeCrypto.generateChatKeyBase64()
-            val wrappedKeys = wrapKeyForParticipants(profile, listOf(profile.uid), key)
             val now = System.currentTimeMillis()
             database.getReference("chats/$chatId").setValue(
                 mapOf(
@@ -548,8 +546,6 @@ class ChatRepository(
                     "members" to memberMap(listOf(profile.uid)),
                     "ownerUid" to profile.uid,
                     "admins" to listOf(profile.uid),
-                    "keyIssuerUid" to profile.uid,
-                    "encryptedKeys" to wrappedKeys,
                     "createdAt" to now,
                     "updatedAt" to now
                 )
@@ -647,6 +643,7 @@ class ChatRepository(
             "keyVersion" to nextVersion,
             "updatedAt" to System.currentTimeMillis()
         )
+        updates["members/${profile.uid}"] = null
         updates["keyVersions/${chat.keyVersion}/issuerUid"] = chat.keyIssuerUid.ifBlank { chat.ownerUid }
         updates["keyVersions/${chat.keyVersion}/members"] = chat.encryptedKeys.mapValues { (_, pkg) ->
             mapOf("ciphertext" to pkg.ciphertext, "iv" to pkg.iv)
@@ -680,7 +677,6 @@ class ChatRepository(
         val nextPackages = wrapKeyForParticipants(profile, remaining, nextKey)
         val updates = mutableMapOf<String, Any>(
             "participants" to remaining,
-            "members" to memberMap(remaining),
             "encryptedKeys" to nextPackages,
             "keyIssuerUid" to profile.uid,
             "keyVersion" to nextVersion,
@@ -794,7 +790,7 @@ class ChatRepository(
             "createdAt" to message.createdAt,
             "keyVersion" to message.keyVersion,
             "editedAt" to null,
-            "readBy" to message.readBy,
+            "readBy" to memberMap(message.readBy),
             "replyTo" to message.replyTo
         )
         if (isChannel) values["publicText"] = text
@@ -903,10 +899,9 @@ class ChatRepository(
         messages.asSequence()
             .filter { it.senderUid != profile.uid && profile.uid !in it.readBy }
             .forEach { message ->
-                val updated = (message.readBy + profile.uid).distinct()
                 runCatching {
-                    database.getReference("messages/${chat.id}/${message.id}/readBy")
-                        .setValue(updated).await()
+                    database.getReference("messages/${chat.id}/${message.id}/readBy/${profile.uid}")
+                        .setValue(true).await()
                 }
             }
     }
@@ -1028,7 +1023,15 @@ class ChatRepository(
             keyVersion = snapshot.child("keyVersion").getValue(Int::class.java) ?: 1,
             createdAt = snapshot.child("createdAt").getValue(Long::class.java) ?: 0L,
             editedAt = snapshot.child("editedAt").getValue(Long::class.java),
-            readBy = snapshot.child("readBy").children.mapNotNull { it.getValue(String::class.java) },
+            readBy = snapshot.child("readBy").children.mapNotNull { child ->
+                when (child.getValue()) {
+                    true -> child.key
+                    is String -> child.getValue(String::class.java)
+                    else -> null
+                }
+            }.ifEmpty {
+                snapshot.child("readBy").children.mapNotNull { it.getValue(String::class.java) }
+            },
             replyTo = snapshot.child("replyTo").getValue(String::class.java),
             reactions = snapshot.child("reactions").children.mapNotNull { child ->
                 val uid = child.key
